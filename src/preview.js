@@ -10,12 +10,24 @@ const rectOf = (viewport, bounds) => {
 };
 const percent = n => `${n * 100}%`;
 const pointIn = (rect, x, y) => x >= rect.left && y >= rect.top && x <= rect.left + rect.width && y <= rect.top + rect.height;
+const pointerInPage = (event, bounds, size) => ({
+  x: (event.clientX - bounds.left) / bounds.width * size.width,
+  y: (event.clientY - bounds.top) / bounds.height * size.height,
+});
 
 function position(element, rect, size) {
   element.style.left = percent(rect.left / size.width);
   element.style.top = percent(rect.top / size.height);
   element.style.width = percent(rect.width / size.width);
   element.style.height = percent(rect.height / size.height);
+}
+
+function positionImageGhost(ghost, bounds, size, rect, factor = 1) {
+  const scale = bounds.width / size.width;
+  ghost.style.left = `${bounds.left + rect.left * scale}px`;
+  ghost.style.top = `${bounds.top + rect.top * scale}px`;
+  ghost.style.width = `${rect.width * scale * factor}px`;
+  ghost.style.height = `${rect.height * scale * factor}px`;
 }
 
 function union(rects) {
@@ -31,6 +43,29 @@ function pdfItemRect(viewport, item, styles) {
   const height = Math.hypot(item.transform[2], item.transform[3]);
   const ascent = styles[item.fontName]?.ascent ?? .8;
   return rectOf(viewport, [x, y - height * (1 - ascent), x + item.width, y + height * ascent]);
+}
+
+const normalizedText = value => value.normalize('NFKC').replaceAll('\u00ad', '').replace(/\s+/gu, ' ').trim();
+
+function literalRects(value, fragments, linked) {
+  const expected = normalizedText(value);
+  const nearby = fragments.filter(({ rect }) => linked.some(box => pointIn(box, rect.left + rect.width / 2, rect.top + rect.height / 2)));
+  const matches = [];
+  for (let start = 0; start < nearby.length; start++) {
+    if (!nearby[start].item.str.trim()) continue;
+    let text = '';
+    for (let end = start; end < nearby.length; end++) {
+      const { item } = nearby[end];
+      text += item.str + (item.hasEOL ? ' ' : '');
+      const normalized = normalizedText(text);
+      if (normalized === expected) {
+        matches.push(nearby.slice(start, end + 1).filter(part => part.item.str.trim()).map(part => part.rect));
+        break;
+      }
+      if (!expected.startsWith(normalized)) break;
+    }
+  }
+  return matches.length === 1 ? matches[0] : [];
 }
 
 async function samePagePaint(marked, viewport, canvas) {
@@ -68,17 +103,19 @@ async function pageAreas(page, marked, viewport, drawViewport, canvas, mapping) 
   const areas = [...byId.values()];
   if (!areas.length) return areas;
   const text = await page.getTextContent();
-  for (const area of areas) {
+  const fragments = text.items.filter(item => item.str && item.width > 0).map(item => ({ item, rect: pdfItemRect(viewport, item, text.styles) }));
+  const verified = areas.filter(area => {
+    if (area.target.matchString) area.rects = literalRects(area.target.value, fragments, area.rects);
+    return area.rects.length > 0;
+  });
+  for (const area of verified) {
     area.bounds = union(area.rects);
     if (area.target.type === 'image') continue;
-    const item = text.items.find(item => {
-      if (!item.str?.trim()) return false;
-      const rect = pdfItemRect(viewport, item, text.styles);
-      return area.rects.some(box => pointIn(box, rect.left + rect.width / 2, rect.top + rect.height / 2));
-    });
+    const item = fragments.find(({ item, rect }) => item.str.trim() &&
+      area.rects.some(box => pointIn(box, rect.left + rect.width / 2, rect.top + rect.height / 2)))?.item;
     area.font = item ? { size: Math.hypot(item.transform[2], item.transform[3]), family: text.styles[item.fontName]?.fontFamily } : null;
   }
-  return areas;
+  return verified;
 }
 
 export class Preview {
@@ -92,11 +129,21 @@ export class Preview {
     this.version = 0;
     this.current = 1;
     this.observer = new IntersectionObserver(entries => {
-      for (const entry of entries) if (entry.isIntersecting) this.draw(entry.target);
+      for (const entry of entries) if (entry.isIntersecting) {
+        this.draw(entry.target);
+        this.redraw(entry.target);
+      }
     }, { root: viewport, rootMargin: '350px' });
     viewport.addEventListener('scroll', () => this.updateCurrent(), { passive: true });
+    viewport.addEventListener('wheel', event => {
+      if (!event.ctrlKey && !event.metaKey) return;
+      event.preventDefault();
+      const units = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? viewport.clientHeight : 1;
+      const change = Math.max(-180, Math.min(180, event.deltaY * units));
+      this.setZoom(this.zoom * Math.exp(-change * .0035), event);
+    }, { passive: false });
     viewport.addEventListener('pointerdown', event => {
-      if (!event.target.closest('.image-hit, .page-image-actions')) this.clearImageActions();
+      if (!event.target.closest('.image-hit, .page-image-actions, .image-resize')) this.clearImageActions();
     });
     new ResizeObserver(() => this.fit()).observe(viewport);
   }
@@ -109,6 +156,7 @@ export class Preview {
 
   reset() {
     ++this.version;
+    clearTimeout(this.zoomTimer);
     this.invalidate();
     this.observer.disconnect();
     this.document = null;
@@ -142,6 +190,7 @@ export class Preview {
       this.mapped = mapped?.numPages === document.numPages ? mapped : null;
       this.mapping = mapping;
       const { width, height } = page.getViewport({ scale: 1 });
+      this.firstPageSize = { width, height };
       const count = document.numPages;
       while (this.pages.children.length > count) this.pages.lastElementChild.remove();
       while (this.pages.children.length < count) {
@@ -192,12 +241,37 @@ export class Preview {
       const marked = await this.mapped?.getPage(pageNumber).catch(() => null);
       const areas = await pageAreas(page, marked, original, viewport, canvas, this.mapping);
       if (version !== this.version || !sheet.isConnected) return;
+      sheet.paintVersion = version;
       const current = this.callbacks.isCurrent(this.mapping);
       this.paintAreas(sheet, original, areas, current);
       if (current) this.pages.classList.remove('inactive-areas');
       this.callbacks.onRender?.(sheet, original, areas);
     } catch {
       if (version === this.version) sheet.setAttribute('aria-label', `Seite ${sheet.dataset.page} konnte nicht angezeigt werden`);
+    }
+  }
+
+  async redraw(sheet) {
+    if (sheet.paintVersion !== this.version || sheet.zoomDrawing) return;
+    const canvas = sheet.querySelector('.page-paint');
+    const width = Math.min(3200, Math.max(sheet.clientWidth, 650) * Math.min(devicePixelRatio || 1, 2));
+    if (!canvas || width <= canvas.width * 1.15 && width >= canvas.width * .55) return;
+    const version = this.version;
+    sheet.zoomDrawing = true;
+    try {
+      const page = await this.document.getPage(Number(sheet.dataset.page));
+      const viewport = page.getViewport({ scale: width / sheet.pageSize.width });
+      const replacement = document.createElement('canvas');
+      replacement.width = Math.ceil(viewport.width);
+      replacement.height = Math.ceil(viewport.height);
+      await page.render({ canvas: replacement, viewport, annotationMode: AnnotationMode.DISABLE }).promise;
+      if (version !== this.version || !canvas.isConnected) return;
+      replacement.className = 'page-paint';
+      canvas.replaceWith(replacement);
+    } catch {
+      // The previous raster can still be displayed while the document changes.
+    } finally {
+      sheet.zoomDrawing = false;
     }
   }
 
@@ -235,82 +309,137 @@ export class Preview {
       this.clearImageActions();
       handle.focus({ preventScroll: true });
       this.callbacks.onSelect(area.target);
-      const bounds = sheet.getBoundingClientRect();
-      const px = bounds.width / size.width;
-      const py = bounds.height / size.height;
-      const start = { x: event.clientX, y: event.clientY };
-      const { left, top, width, height } = area.bounds;
-      const canvas = sheet.querySelector('.page-paint');
-      let ghost;
-      let swap;
-      let dx = 0;
-      let dy = 0;
-      const move = next => {
-        if (next.pointerId !== event.pointerId) return;
-        const x = next.clientX - start.x;
-        const y = next.clientY - start.y;
-        if (!ghost && Math.hypot(x, y) < 4) return;
-        if (!ghost) {
-          ghost = document.createElement('canvas');
-          ghost.className = 'page-image-ghost';
-          ghost.width = Math.max(1, Math.round(width / size.width * canvas.width));
-          ghost.height = Math.max(1, Math.round(height / size.height * canvas.height));
-          ghost.getContext('2d').drawImage(canvas, left / size.width * canvas.width, top / size.height * canvas.height, ghost.width, ghost.height, 0, 0, ghost.width, ghost.height);
-          position(ghost, area.bounds, size);
-          sheet.append(ghost);
-          handle.classList.add('dragging');
-        }
-        dx = Math.max(-left, Math.min(size.width - left - width, x / px));
-        dy = Math.max(-top, Math.min(size.height - top - height, y / py));
-        ghost.style.transform = `translate(${dx * px}px, ${dy * py}px)`;
-        swap = areas.find(candidate => candidate.target.type === 'image' && sameImageGrid(area.target, candidate.target) &&
-          candidate.rects.some(rect => pointIn(rect, (next.clientX - bounds.left) / px, (next.clientY - bounds.top) / py)));
-        for (const button of sheet.querySelectorAll('.image-hit')) button.classList.toggle('drop-swap', button.dataset.target === swap?.target.key);
-      };
-      const cleanup = () => {
-        ghost?.remove();
-        handle.classList.remove('dragging');
-        for (const button of sheet.querySelectorAll('.drop-swap')) button.classList.remove('drop-swap');
-        handle.removeEventListener('pointermove', move);
-        handle.removeEventListener('pointerup', end);
-        handle.removeEventListener('lostpointercapture', cleanup);
-        if (handle.hasPointerCapture(event.pointerId)) handle.releasePointerCapture(event.pointerId);
-        this.drag = null;
-      };
-      const end = next => {
-        if (next.pointerId !== event.pointerId) return;
-        const moved = ghost && (swap || dx || dy);
-        cleanup();
-        if (!this.callbacks.isCurrent(this.mapping)) return;
-        if (moved) this.callbacks.onMove(area.target, dx, dy, swap?.target);
-        else this.showImageActions(handle, sheet, size, area);
-      };
-      handle.setPointerCapture(event.pointerId);
-      handle.addEventListener('pointermove', move);
-      handle.addEventListener('pointerup', end);
-      handle.addEventListener('lostpointercapture', cleanup);
-      this.drag = cleanup;
+      this.dragImage(handle, sheet, size, area, areas, event);
     });
     handle.addEventListener('keydown', event => {
-      const directions = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
       if (event.key === 'Escape') { this.cancelDrag(); this.clearImageActions(); }
-      if (['Enter', ' '].includes(event.key) && this.callbacks.isCurrent(this.mapping)) {
+      if (!this.callbacks.isCurrent(this.mapping)) return;
+      if (['Enter', ' '].includes(event.key)) {
         event.preventDefault();
         this.callbacks.onSelect(area.target);
         this.showImageActions(handle, sheet, size, area, true);
       }
-      if (!Object.hasOwn(directions, event.key) || !this.callbacks.isCurrent(this.mapping)) return;
+      const directions = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
+      if (!Object.hasOwn(directions, event.key)) return;
       event.preventDefault();
       const [x, y] = directions[event.key];
       const step = event.shiftKey ? 10 : 2;
-      this.callbacks.onMove(area.target, x * step, y * step);
+      this.callbacks.onMove(area.target, { dx: x * step, dy: y * step });
+    });
+  }
+
+  imageGhost(sheet, size, rect) {
+    const canvas = sheet.querySelector('.page-paint');
+    const ghost = document.createElement('canvas');
+    ghost.className = 'page-image-ghost';
+    ghost.width = Math.max(1, Math.round(rect.width / size.width * canvas.width));
+    ghost.height = Math.max(1, Math.round(rect.height / size.height * canvas.height));
+    ghost.getContext('2d').drawImage(canvas, rect.left / size.width * canvas.width, rect.top / size.height * canvas.height,
+      ghost.width, ghost.height, 0, 0, ghost.width, ghost.height);
+    document.body.append(ghost);
+    return ghost;
+  }
+
+  followPointer(handle, event, move, finish, clear) {
+    handle.setPointerCapture(event.pointerId);
+    const update = next => { if (next.pointerId === event.pointerId) move(next); };
+    const release = next => {
+      if (next.pointerId !== event.pointerId) return;
+      clean();
+      if (this.callbacks.isCurrent(this.mapping)) finish(next);
+    };
+    const clean = () => {
+      handle.removeEventListener('pointermove', update);
+      handle.removeEventListener('pointerup', release);
+      handle.removeEventListener('lostpointercapture', clean);
+      if (handle.hasPointerCapture(event.pointerId)) handle.releasePointerCapture(event.pointerId);
+      this.drag = null;
+      clear();
+    };
+    handle.addEventListener('pointermove', update);
+    handle.addEventListener('pointerup', release);
+    handle.addEventListener('lostpointercapture', clean);
+    this.drag = clean;
+  }
+
+  dragImage(handle, sheet, size, area, areas, event) {
+    const start = sheet.getBoundingClientRect();
+    const rect = area.bounds;
+    const grabX = ((event.clientX - start.left) / start.width * size.width - rect.left) / rect.width;
+    const grabY = ((event.clientY - start.top) / start.height * size.height - rect.top) / rect.height;
+    const origin = Number(sheet.dataset.page);
+    let pointer = event;
+    let ghost;
+    let animation;
+    let highlighted;
+    let destination;
+    let swap;
+    const update = () => {
+      const viewport = this.viewport.getBoundingClientRect();
+      const under = pointIn({ left: viewport.left, top: viewport.top, width: viewport.width, height: viewport.height }, pointer.clientX, pointer.clientY)
+        ? document.elementFromPoint(pointer.clientX, pointer.clientY)?.closest('.pdf-sheet') : null;
+      highlighted?.classList.remove('image-drop-page');
+      highlighted = under && under !== sheet ? under : null;
+      highlighted?.classList.add('image-drop-page');
+      const page = under ?? sheet;
+      const bounds = page.getBoundingClientRect();
+      const pageSize = page.pageSize ?? this.firstPageSize;
+      const point = pointerInPage(pointer, bounds, pageSize);
+      const factor = Math.min(1, pageSize.width / rect.width, pageSize.height / rect.height);
+      const width = rect.width * factor;
+      const height = rect.height * factor;
+      const x = Math.max(0, Math.min(pageSize.width - width, point.x - width * grabX));
+      const y = Math.max(0, Math.min(pageSize.height - height, point.y - height * grabY));
+      destination = under ? { page: Number(page.dataset.page), x, y, factor } : null;
+      swap = under === sheet ? areas.find(candidate => candidate.target.type === 'image' && sameImageGrid(area.target, candidate.target) &&
+        candidate.rects.some(box => pointIn(box, point.x, point.y))) : null;
+      for (const button of sheet.querySelectorAll('.image-hit')) button.classList.toggle('drop-swap', button.dataset.target === swap?.target.key);
+      const scale = bounds.width / pageSize.width;
+      ghost.style.left = `${under ? bounds.left + x * scale : pointer.clientX - width * scale * grabX}px`;
+      ghost.style.top = `${under ? bounds.top + y * scale : pointer.clientY - height * scale * grabY}px`;
+      ghost.style.width = `${width * scale}px`;
+      ghost.style.height = `${height * scale}px`;
+    };
+    const scroll = () => {
+      const bounds = this.viewport.getBoundingClientRect();
+      if (pointer.clientX >= bounds.left - 10 && pointer.clientX <= bounds.right + 10) {
+        const margin = 68;
+        const speed = pointer.clientY < bounds.top + margin ? Math.max(-30, (pointer.clientY - bounds.top - margin) * .38)
+          : pointer.clientY > bounds.bottom - margin ? Math.min(30, (pointer.clientY - bounds.bottom + margin) * .38) : 0;
+        const before = this.viewport.scrollTop;
+        if (speed) this.viewport.scrollTop += speed;
+        if (before !== this.viewport.scrollTop) update();
+      }
+      animation = requestAnimationFrame(scroll);
+    };
+    this.followPointer(handle, event, next => {
+      pointer = next;
+      if (!ghost && Math.hypot(next.clientX - event.clientX, next.clientY - event.clientY) < 4) return;
+      if (!ghost) {
+        ghost = this.imageGhost(sheet, size, rect);
+        handle.classList.add('dragging');
+        animation = requestAnimationFrame(scroll);
+      }
+      update();
+    }, () => {
+      if (!ghost) this.showImageActions(handle, sheet, size, area);
+      else if (destination?.page === origin) this.callbacks.onMove(area.target, { dx: destination.x - rect.left, dy: destination.y - rect.top, swap: swap?.target });
+      else if (destination) this.callbacks.onMove(area.target, { destination, bounds: rect });
+    }, () => {
+      cancelAnimationFrame(animation);
+      ghost?.remove();
+      highlighted?.classList.remove('image-drop-page');
+      handle.classList.remove('dragging');
+      for (const button of sheet.querySelectorAll('.drop-swap')) button.classList.remove('drop-swap');
     });
   }
 
   clearImageActions() {
     this.imageActions?.remove();
+    this.imageSizer?.remove();
     this.selectedImage?.classList.remove('selected-image');
     this.imageActions = null;
+    this.imageSizer = null;
     this.selectedImage = null;
   }
 
@@ -318,22 +447,91 @@ export class Preview {
     this.clearImageActions();
     handle.classList.add('selected-image');
     this.selectedImage = handle;
-    if (!area.target.sourceRange) return;
+    const grip = document.createElement('button');
+    grip.type = 'button';
+    grip.className = 'image-resize';
+    grip.setAttribute('aria-label', 'Bildgröße ändern');
+    grip.title = 'Bildgröße ändern';
+    grip.style.left = percent((area.bounds.left + area.bounds.width) / size.width);
+    grip.style.top = percent((area.bounds.top + area.bounds.height) / size.height);
+    grip.addEventListener('pointerdown', event => this.resizeImage(grip, sheet, size, area, event));
+    grip.addEventListener('keydown', event => {
+      if (event.key === 'Escape') this.cancelDrag();
+      if (!this.callbacks.isCurrent(this.mapping) || !['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(event.key)) return;
+      event.preventDefault();
+      const grow = ['ArrowUp', 'ArrowRight'].includes(event.key);
+      this.callbacks.onMove(area.target, { factor: grow ? 1.05 : 1 / 1.05 });
+    });
+    sheet.append(grip);
+    this.imageSizer = grip;
     const actions = document.createElement('div');
     actions.className = 'page-image-actions';
     actions.style.left = percent(area.bounds.left / size.width);
-    actions.style.top = percent(Math.max(0, area.bounds.top - 20) / size.height);
-    const replace = document.createElement('button');
-    replace.type = 'button';
-    replace.className = 'button';
-    replace.textContent = 'Bild ersetzen';
-    replace.addEventListener('click', () => {
-      if (this.callbacks.isCurrent(this.mapping)) this.callbacks.onReplace(area.target);
-    });
-    actions.append(replace);
-    sheet.append(actions);
+    actions.style.top = percent(Math.max(0, area.bounds.top - 23) / size.height);
+    if (area.target.sourceRange) {
+      const replace = document.createElement('button');
+      replace.type = 'button';
+      replace.className = 'button';
+      replace.textContent = 'Bild ersetzen';
+      replace.addEventListener('click', () => {
+        if (this.callbacks.isCurrent(this.mapping)) this.callbacks.onReplace(area.target);
+      });
+      actions.append(replace);
+    }
+    if (this.document?.numPages > 1) {
+      const picker = document.createElement('select');
+      picker.setAttribute('aria-label', 'Bild auf eine andere Seite verschieben');
+      picker.append(new Option('Auf Seite …', ''));
+      const original = Number(sheet.dataset.page);
+      for (let page = 1; page <= this.document.numPages; page++) {
+        if (page !== original) picker.append(new Option(`Seite ${page}`, String(page)));
+      }
+      picker.addEventListener('change', async () => {
+        const page = Number(picker.value);
+        if (!page || !this.callbacks.isCurrent(this.mapping)) return;
+        const mapping = this.mapping;
+        try {
+          const pdfPage = await this.document.getPage(page);
+          if (!this.callbacks.isCurrent(mapping)) return;
+          const viewport = pdfPage.getViewport({ scale: 1 });
+          const rect = area.bounds;
+          const factor = Math.min(1, viewport.width / rect.width, viewport.height / rect.height);
+          const x = Math.max(0, Math.min(rect.left, viewport.width - rect.width * factor));
+          const y = Math.max(0, Math.min(rect.top, viewport.height - rect.height * factor));
+          this.callbacks.onMove(area.target, { destination: { page, x, y, factor }, bounds: rect });
+        } catch {
+          // Changing the document closes the page picker and its PDF.
+        } finally {
+          picker.value = '';
+        }
+      });
+      actions.append(picker);
+    }
+    if (actions.children.length) sheet.append(actions);
     this.imageActions = actions;
-    if (focus) replace.focus({ preventScroll: true });
+    if (focus) grip.focus({ preventScroll: true });
+  }
+
+  resizeImage(grip, sheet, size, area, event) {
+    if (event.button !== 0 || !this.callbacks.isCurrent(this.mapping)) return;
+    event.preventDefault();
+    this.cancelDrag();
+    const rect = area.bounds;
+    const from = pointerInPage(event, sheet.getBoundingClientRect(), size);
+    const min = Math.min(1, 14 / Math.min(rect.width, rect.height));
+    const max = Math.max(min, Math.min((size.width - rect.left) / rect.width, (size.height - rect.top) / rect.height));
+    const ghost = this.imageGhost(sheet, size, rect);
+    positionImageGhost(ghost, sheet.getBoundingClientRect(), size, rect);
+    let factor = 1;
+    this.followPointer(grip, event, pointer => {
+      const bounds = sheet.getBoundingClientRect();
+      const onto = pointerInPage(pointer, bounds, size);
+      const change = ((onto.x - from.x) * rect.width + (onto.y - from.y) * rect.height) / (rect.width ** 2 + rect.height ** 2);
+      factor = Math.max(min, Math.min(max, 1 + change));
+      positionImageGhost(ghost, bounds, size, rect, factor);
+    }, () => {
+      if (Math.abs(factor - 1) > .005) this.callbacks.onMove(area.target, { factor });
+    }, () => ghost.remove());
   }
 
   paintLayout(layer, size, areas) {
@@ -424,6 +622,21 @@ export class Preview {
     this.drag = cleanup;
   }
 
+  async containsTarget(pdf, namespace, id, page) {
+    if (!pdf) return false;
+    const loading = openPdf(pdf);
+    try {
+      const document = await loading.promise;
+      if (page > document.numPages || document.numPages !== this.document?.numPages) return false;
+      const target = await document.getPage(page);
+      return (await target.getAnnotations()).some(link => link.url === `${namespace}${id}`);
+    } catch {
+      return false;
+    } finally {
+      await loading.destroy().catch(() => {});
+    }
+  }
+
   setArrange(active) {
     this.arrange = active;
     this.clearImageActions();
@@ -445,14 +658,43 @@ export class Preview {
     this.pages.style.setProperty('--sheet-width', `${Math.min(800, Math.max(170, this.viewport.clientWidth - 54)) * this.zoom}px`);
   }
 
-  setZoom(value) {
-    this.zoom = Math.max(.5, Math.min(2, value));
+  setZoom(value, pointer) {
+    const next = Math.max(.4, Math.min(4, value));
+    if (next === this.zoom) return;
+    const viewport = this.viewport.getBoundingClientRect();
+    const x = pointer?.clientX ?? viewport.left + viewport.width / 2;
+    const y = pointer?.clientY ?? viewport.top + viewport.height / 2;
+    const sheet = [...this.pages.children].find(page => {
+      const bounds = page.getBoundingClientRect();
+      return bounds.top <= y && y <= bounds.bottom;
+    }) ?? this.pages.children[this.current - 1];
+    const old = sheet?.getBoundingClientRect();
+    this.cancelDrag();
+    this.zoom = next;
     this.fit();
-    return this.zoom;
+    if (old?.width && old.height) {
+      const changed = sheet.getBoundingClientRect();
+      this.viewport.scrollLeft += changed.left + (x - old.left) * changed.width / old.width - x;
+      this.viewport.scrollTop += changed.top + (y - old.top) * changed.height / old.height - y;
+    }
+    this.callbacks.onZoom(next);
+    this.updateCurrent();
+    clearTimeout(this.zoomTimer);
+    this.zoomTimer = setTimeout(() => {
+      const visible = this.viewport.getBoundingClientRect();
+      for (const page of this.pages.children) {
+        const bounds = page.getBoundingClientRect();
+        if (bounds.bottom > visible.top && bounds.top < visible.bottom) this.redraw(page);
+      }
+    }, 165);
   }
 
   jump(change) {
     const target = Math.max(1, Math.min(this.document?.numPages ?? 1, this.current + change));
-    this.pages.children[target - 1]?.scrollIntoView({ block: 'start' });
+    this.goTo(target);
+  }
+
+  goTo(page) {
+    this.pages.children[page - 1]?.scrollIntoView({ block: 'start', inline: 'nearest' });
   }
 }

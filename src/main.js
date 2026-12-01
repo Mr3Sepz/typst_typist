@@ -2,9 +2,12 @@ import initParser, { parse } from '@r4ai/typst-ast-web';
 import parserUrl from '@r4ai/typst-ast-web/typst_ast_bg.wasm?url';
 import library from '../templates/unterricht.typ?raw';
 import example from '../templates/beispiel.typ?raw';
+import imagePlacement from './image-placement.typ?raw';
 import { renderIcons } from './icons.js';
 import { Preview } from './preview.js';
-import { moveImage, pageTargets, positionedImage, swapImages } from './page-model.js';
+import { pageTargets, positionedImage, swapImages, transformImage } from './page-model.js';
+import { floatImage, updateImagePlacement } from './image-placement.js';
+import { teachingDialog, teachingTools } from './teaching-tools.js';
 import { richEditor } from './rich.js';
 import {
   readDocument, writeDocument, getBlock, richBlock, isSetup, markupJSON, writeRich, inspectBlock,
@@ -23,7 +26,7 @@ const labels = {
   karofeld: ['Karofeld', 'grid-3x3'], merkkasten: ['Merkkasten', 'lightbulb'], loesung: ['Lösung', 'square-check-big'],
   image: ['Bild', 'image'], pagebreak: ['Seitenumbruch', 'separator-horizontal'],
 };
-const ownNames = /\b(aufgabe|antwortlinien|karofeld|merkkasten|loesung)\b/g;
+const ownNames = /\b(aufgabe|antwortlinien|karofeld|merkkasten|loesung|auswahl|wahlantwort|luecke|lueckentext|unterrichtstabelle|koordinatengitter|notenlinien)\b/g;
 const useOwnNames = source => source.replace(ownNames, 'typist-$1');
 const ownLibrary = useOwnNames(library).replace(/^\/\/[^\n]*/, '// Typst Typist · Bausteine für Arbeitsblätter');
 const sample = ownLibrary + '\n' + useOwnNames(example.replace(/^#import[^\n]*\n/, ''));
@@ -50,6 +53,7 @@ let previewTimer;
 let previewBusy = false;
 let previewQueued = false;
 let dragged = null;
+let movingImage = false;
 
 function el(tag, className = '', text) {
   const element = document.createElement(tag);
@@ -85,7 +89,7 @@ const summarize = doc => (doc.content ?? []).map(paragraph => (paragraph.content
 const blockLabel = (block, detail) => labels[detail.call.replace(/^typist-/, '')] ?? ({
   setting: [detail.expr?.kind === 'SetRule' ? 'Setzregel' : 'Typst-Einstellung', 'settings-2'],
   comment: ['Kommentar', 'file-code-2'], math: ['Formel', 'file-text'],
-}[block.kind] ?? [detail.call || 'Typst-Block', 'columns-2']);
+}[block.kind] ?? [teachingTools[detail.call.replace(/^typist-/, '')] || detail.call || 'Typst-Block', 'columns-2']);
 
 function updateTitle() {
   const heading = model?.blocks.find(block => block.kind === 'heading');
@@ -138,7 +142,8 @@ const preview = new Preview($('preview-scroll'), $('pdf-pages'), (number, count)
   document.querySelector('[data-action="prev-page"]').disabled = number <= 1;
   document.querySelector('[data-action="next-page"]').disabled = number >= count;
 }, {
-  isCurrent: mapping => mode === 'visual' && mapping?.source === source && mapping.sessionId === session?.id,
+  isCurrent: mapping => mode === 'visual' && mapping?.token === previewToken && mapping.source === source && mapping.sessionId === session?.id,
+  onZoom: value => { $('zoom').textContent = value === 1 ? 'Breite' : `${Math.round(value * 100)} %`; },
   onText: openPageText,
   onSelect: target => {
     finishEditing();
@@ -177,7 +182,7 @@ async function renderPreview() {
     const input = source;
     const sessionId = session.id;
     const mapping = mode === 'visual' && !model.errors.length
-      ? { ...pageTargets(parse, model, input, `https://typist.invalid/edit/${crypto.randomUUID()}/`), source: input, sessionId }
+      ? { ...pageTargets(parse, model, input, `https://typist.invalid/edit/${crypto.randomUUID()}/`), source: input, sessionId, token }
       : null;
     const result = await api.preview(sessionId, input, mapping?.mappedSource);
     if (token !== previewToken) return;
@@ -306,14 +311,57 @@ function openPageText(page, size, area, event) {
   const position = event.detail ? editor.view.posAtCoords({ left: event.clientX, top: event.clientY })?.pos : null;
   editor.commands.focus(position ?? 'end', { scrollIntoView: false });
 }
-function movePageImage(target, dx, dy, swap) {
+function movePageImage(target, change) {
   const block = model.blocks.find(item => item.id === target.blockId);
   if (!block) return;
+  if (change.destination) return moveImageBetweenPages(target, change);
   finishEditing();
-  block.raw = swap ? swapImages(block.raw, target, swap) : moveImage(block.raw, target, dx, dy);
-  commitModel();
+  const { dx = 0, dy = 0, factor = 1, swap } = change;
+  if (target.placement) {
+    const placement = target.placement;
+    const next = updateImagePlacement(source, placement, { x: placement.x + dx, y: placement.y + dy, factor: placement.factor * factor });
+    model = readDocument(parse, next);
+    selected = null;
+    commit(next);
+  } else {
+    block.raw = swap ? swapImages(block.raw, target, swap) : transformImage(block.raw, target, change);
+    commitModel();
+  }
   refresh();
-  status(swap ? 'Bilder getauscht' : 'Bild verschoben');
+  status(swap ? 'Bilder getauscht' : factor !== 1 ? 'Bildgröße geändert' : 'Bild verschoben');
+}
+
+async function moveImageBetweenPages(target, { destination, bounds }) {
+  if (movingImage) return;
+  const snapshot = source;
+  const sessionId = session.id;
+  const id = target.floatingId ?? `typist-image-${crypto.randomUUID()}`;
+  movingImage = true;
+  status(`Bild wird auf Seite ${destination.page} verschoben …`);
+  try {
+    const next = floatImage(parse, model, source, target, bounds, destination, id, imagePlacement);
+    const proposed = readDocument(parse, next);
+    const mapping = pageTargets(parse, proposed, next, `https://typist.invalid/edit/${crypto.randomUUID()}/`);
+    const placed = mapping.targets.find(item => item.floatingId === id);
+    const result = placed && !proposed.errors.length ? await api.preview(sessionId, next, mapping.mappedSource) : null;
+    const verified = result && await preview.containsTarget(result.mapPdf, mapping.namespace, placed.id, destination.page);
+    if (source !== snapshot || session.id !== sessionId || mode !== 'visual') return;
+    if (!verified) {
+      status('Das Seitenlayout konnte das Bild an dieser Stelle nicht aufnehmen.', true);
+      return;
+    }
+    finishEditing();
+    model = proposed;
+    selected = placed.blockId;
+    commit(next);
+    refresh();
+    preview.goTo(destination.page);
+    status(`Bild auf Seite ${destination.page} verschoben`);
+  } catch (error) {
+    if (source === snapshot && session.id === sessionId) status(error.message, true);
+  } finally {
+    movingImage = false;
+  }
 }
 
 function replacePageImage(target) {
@@ -519,6 +567,13 @@ function renderProperties() {
   const { fields, arrangements } = inspectBlock(parse, block);
   const ranges = [...fields, ...arrangements.flatMap(item => item.cells)];
   props.append(el('h3', '', richBlock(block.kind) ? 'Block' : blockLabel(block, detail)[0]));
+  if (/^typist-(auswahl|lueckentext|unterrichtstabelle)$/.test(detail.call)) {
+    const tool = detail.call.slice(7);
+    const edit = button(`${teachingTools[tool]} bearbeiten`, 'pen-line', 'edit-teaching');
+    edit.classList.add('outlined');
+    edit.addEventListener('click', () => useTeachingTool(tool, block));
+    props.append(edit);
+  }
   if (detail.expr?.kind === 'SetRule' && /^#set\s+page\s*\(/.test(block.raw)) renderPageDefaults(block, fields);
   for (const field of fields) {
     const label = el('label', `field ${field.type}`);
@@ -632,6 +687,16 @@ function renderRibbon() {
   } else if (tab === 'insert') {
     group(button('Bild', 'image', 'image'), button('Absatz', 'plus', 'paragraph'), button('Seitenumbruch', 'separator-horizontal', 'pagebreak'));
     group(...Object.entries(labels).filter(([key]) => !['image', 'pagebreak'].includes(key)).map(([key, [label, symbol]]) => button(label, symbol, key)));
+    const teaching = el('select');
+    teaching.setAttribute('aria-label', 'Unterrichtswerkzeuge');
+    teaching.append(new Option('Unterrichtswerkzeuge', ''));
+    for (const [tool, label] of Object.entries(teachingTools)) teaching.append(new Option(label, tool));
+    teaching.addEventListener('change', () => {
+      const tool = teaching.value;
+      teaching.value = '';
+      if (tool) useTeachingTool(tool);
+    });
+    group(teaching);
   } else {
     group(button('Zellen tauschen', 'grid-3x3', 'arrange-page'), button('Nach oben', 'arrow-up', 'up'), button('Nach unten', 'arrow-down', 'down'));
     group(button('Seiteneinstellungen', 'panel-top', 'page-settings'), button('Eigenschaften', 'sliders-horizontal', 'properties'), button('Projektordner', 'folder-open', 'root'));
@@ -732,6 +797,17 @@ function insert(text, { after = focusedBlock(), empty = false, focus = false } =
   scrollBlock(block, focus);
   return block;
 }
+function ensureTeachingLibrary() {
+  const defined = new Set(model.blocks.map(block => block.raw.match(/^#let\s+(typist-[a-z-]+)\s*\(/)?.[1]).filter(Boolean));
+  const libraryBlocks = readDocument(parse, ownLibrary).blocks;
+  const newBlocks = defined.size ? libraryBlocks.filter(block => {
+    const name = block.raw.match(/^#let\s+(typist-[a-z-]+)\s*\(/)?.[1];
+    return name && !defined.has(name);
+  }) : libraryBlocks;
+  if (!newBlocks.length) return;
+  const first = model.blocks.findIndex(block => !isSetup(block));
+  insertBlocks(model, first < 0 ? model.blocks.length : first, newBlocks);
+}
 function insertResource(name) {
   if (mode !== 'visual' || model.errors.length) return;
   const snippets = {
@@ -740,20 +816,34 @@ function insertResource(name) {
     karofeld: '#typist-karofeld(spalten: 20, zeilen: 5, groesse: 5mm)',
     merkkasten: '#typist-merkkasten[Merke][Hier steht die Zusammenfassung.]',
     loesung: '#typist-loesung(anzeigen: false)[Hier steht die Lösung.]',
+    koordinatengitter: '#typist-koordinatengitter(spalten: 12, zeilen: 8, groesse: 6mm)',
+    notenlinien: '#typist-notenlinien(systeme: 3, linienabstand: 1.75mm, systemabstand: 8mm, takte: 4)',
   };
-  if (!/^\s*#let typist-aufgabe\s*\(/m.test(source)) {
-    const old = model.blocks[0];
-    const newBlocks = readDocument(parse, ownLibrary).blocks;
-    const prefix = old?.leading ?? '';
-    newBlocks[0].leading = prefix;
-    if (old) old.leading = '\n\n';
-    model.blocks.unshift(...newBlocks);
-  }
+  ensureTeachingLibrary();
   const block = insert(snippets[name]);
   if (block) {
     setRight('properties');
     props.querySelector('.field-editor')?.focus();
   }
+}
+function useTeachingTool(tool, block = null) {
+  if (mode !== 'visual' || model.errors.length) return;
+  if (['koordinatengitter', 'notenlinien'].includes(tool)) return insertResource(tool);
+  return withDialog(async () => {
+    const snapshot = source;
+    finishEditing();
+    const text = await teachingDialog(parse, tool, block);
+    if (!text || source !== snapshot) return;
+    if (block) {
+      block.raw = text;
+      commitModel();
+      refresh();
+    } else {
+      ensureTeachingLibrary();
+      insert(text);
+      setRight('properties');
+    }
+  });
 }
 function applyStyle(style) {
   const block = focusedBlock();
@@ -829,8 +919,7 @@ function showPageSettings() {
 }
 
 function zoom(change) {
-  const value = preview.setZoom(change === 0 ? 1 : preview.zoom + change);
-  $('zoom').textContent = value === 1 ? 'Breite' : `${Math.round(value * 100)} %`;
+  preview.setZoom(change === 0 ? 1 : preview.zoom * 1.18 ** change);
 }
 function suggestName(extension) {
   return `${$('title').textContent.replace(/\.typ$/i, '').replace(/[<>:"/\\|?*\x00-\x1f]/g, '-').trim() || 'Arbeitsblatt'}.${extension}`;
@@ -939,7 +1028,7 @@ async function action(name, trigger) {
   if (name === 'properties') return setRight('properties');
   if (name === 'toggle-preview') return toggleRight();
   if (name === 'prev-page' || name === 'next-page') return preview.jump(name === 'prev-page' ? -1 : 1);
-  if (name.startsWith('zoom-')) return zoom(name === 'zoom-out' ? -.15 : name === 'zoom-in' ? .15 : 0);
+  if (name.startsWith('zoom-')) return zoom(name === 'zoom-out' ? -1 : name === 'zoom-in' ? 1 : 0);
   if (name === 'setup') {
     setup = !setup;
     $('setup-toggle').setAttribute('aria-pressed', setup);
@@ -1058,6 +1147,13 @@ document.addEventListener('click', event => {
   if (trigger.dataset.right) setRight(trigger.dataset.right);
 });
 tools.addEventListener('mousedown', event => { if (event.target.closest('button') && active) event.preventDefault(); });
+document.addEventListener('keydown', event => {
+  if (mode !== 'visual' || !(event.ctrlKey || event.metaKey) || event.altKey || event.isComposing) return;
+  const keys = { '+': 1, '=': 1, '-': -1, '0': 0 };
+  if (!Object.hasOwn(keys, event.key)) return;
+  event.preventDefault();
+  zoom(keys[event.key]);
+});
 code.addEventListener('input', () => commit(code.value, 'code'));
 code.addEventListener('scroll', () => { $('line-numbers').scrollTop = code.scrollTop; });
 code.addEventListener('keydown', event => {

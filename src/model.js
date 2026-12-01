@@ -235,11 +235,12 @@ export function writeRich(doc, kind = 'paragraph', marker) {
 }
 
 const titleNames = new Set(['title', 'titel', 'label', 'text', 'frage', 'antwort', 'inhalt', 'aufgabe', 'description', 'alt', 'name']);
-const noStrings = new Set(['image', 'read', 'csv', 'json', 'yaml', 'toml', 'xml', 'bibliography', 'link', 'rgb', 'luma', 'color', 'eval', 'plugin', 'raw']);
+const noStrings = new Set(['image', 'read', 'csv', 'json', 'yaml', 'toml', 'xml', 'bibliography', 'link', 'rgb', 'luma', 'color', 'eval', 'plugin', 'raw', 'typist-image-origin']);
 const scalarLabels = {
   punkte: 'Punkte', anzahl: 'Anzahl', abstand: 'Zeilenabstand', spalten: 'Spalten', zeilen: 'Zeilen', groesse: 'Kästchengröße',
   anzeigen: 'Lösung anzeigen', width: 'Breite', height: 'Höhe', paper: 'Papierformat', margin: 'Seitenrand',
   flipped: 'Querformat', gutter: 'Abstand', columns: 'Spalten', rows: 'Zeilen', inset: 'Innenabstand', size: 'Schriftgröße',
+  richtig: 'Richtig', breite: 'Lückenbreite', systeme: 'Notensysteme', linienabstand: 'Linienabstand', systemabstand: 'Systemabstand', takte: 'Takte pro System',
 };
 
 export function inspectBlock(parse, block, { page = false } = {}) {
@@ -248,13 +249,15 @@ export function inspectBlock(parse, block, { page = false } = {}) {
   const fields = [];
   const arrangements = [];
   const images = [];
+  const markupCalls = new WeakSet();
+  const fieldEdge = node => spaces.has(node?.kind) || node?.kind === 'Linebreak';
   function fieldFromMarkup(nodes, label, layout) {
     const group = partition(s, nodes);
     for (const parts of group) {
       let run = [];
       function save() {
-        while (spaces.has(run[0]?.kind)) run.shift();
-        while (spaces.has(run.at(-1)?.kind)) run.pop();
+        while (fieldEdge(run[0])) run.shift();
+        while (fieldEdge(run.at(-1))) run.pop();
         const meaningful = run.some(node => node.kind === 'Text' && raw(s, node).trim() || ['Strong', 'Emph', 'Code'].includes(node.kind));
         if (meaningful && classify(s, run) === 'paragraph') {
           fields.push({ type: 'rich', label, range: [run[0].range[0], run.at(-1).range[1]], content: markupJSON(s, run), ...(page && layout ? { layout } : {}) });
@@ -275,9 +278,16 @@ export function inspectBlock(parse, block, { page = false } = {}) {
     const count = part => isImage(part) ? 1 : part.children.reduce((sum, child) => sum + count(child), 0);
     return count(node) === 1;
   }
-  function walk(node, scope = '', visitMarkup = true, layout = null, movement = null, frame = null) {
+  function walk(node, scope = '', visitMarkup = true, layout = null, picture = {}) {
     if (!node || comments.has(node.kind) || ['LetBinding', 'ShowRule', 'ModuleImport', 'ModuleInclude', 'Closure', 'Raw'].includes(node.kind)) return;
-    if (node.kind === 'Markup' && visitMarkup) fieldFromMarkup(node.children, scope || 'Text', layout);
+    if (node.kind === 'Markup') {
+      if (page) {
+        for (const token of tokens(node.children)) {
+          if (token.expr?.kind === 'FuncCall') markupCalls.add(token.expr);
+        }
+      }
+      if (visitMarkup) fieldFromMarkup(node.children, scope || 'Text', layout);
+    }
     if (['Strong', 'Emph'].includes(node.kind)) return;
     if (node.kind === 'FuncCall' || node.kind === 'SetRule') {
       const call = callee(s, node) || node.children.find(child => child.kind === 'Ident')?.text || scope;
@@ -286,29 +296,39 @@ export function inspectBlock(parse, block, { page = false } = {}) {
       if (page && isImage(node)) {
         const first = args.children.find(child => !spaces.has(child.kind) && !comments.has(child.kind) && !['LeftParen', 'Named', 'Comma', 'RightParen'].includes(child.kind));
         const sourceRange = !call.endsWith('.decode') && first?.kind === 'Str' ? first.range : null;
-        images.push({ type: 'image', range: node.range, layout, movement, frame, sourceRange });
+        images.push({ type: 'image', range: node.range, layout, sourceRange, ...picture });
         return;
       }
-      if (page && call === 'std.move') {
-        const offset = name => {
-          const part = args.children.find(child => child.kind === 'Named' && child.children[0].text === name);
-          const number = part && raw(s, valueOf(part)).match(/^(-?\d+(?:\.\d+)?)pt$/);
-          return number ? Number(number[1]) : null;
-        };
-        const x = offset('dx');
-        const y = offset('dy');
-        const picture = args.children.find(child => isImage(child) || clipped(child) && singleImage(child));
-        const names = args.children.filter(child => child.kind === 'Named').map(child => child.children[0].text);
-        if (picture && x !== null && y !== null && names.length === 2 && names.includes('dx') && names.includes('dy')) {
-          walk(picture, scope, true, layout, { range: node.range, x, y }, frame);
-          return;
+      if (page && ['std.move', 'std.scale', 'typist-image-origin'].includes(call)) {
+        const inner = args.children.find(child => isImage(child) || clipped(child) && singleImage(child) || call === 'std.move' && callee(s, child) === 'std.scale');
+        if (inner) {
+          const named = new Map(args.children.filter(child => child.kind === 'Named').map(child => [child.children[0].text, raw(s, valueOf(child))]));
+          const offset = name => named.get(name)?.match(/^(-?\d+(?:\.\d+)?)pt$/)?.[1];
+          const x = offset('dx');
+          const y = offset('dy');
+          const factor = named.get('x')?.match(/^(\d+(?:\.\d+)?)%$/)?.[1];
+          const id = args.children.find(child => child.kind === 'Str')?.text?.match(/^"(typist-image-[0-9a-f-]{36})"$/)?.[1];
+          if (call === 'std.move' && x != null && y != null && named.size === 2) {
+            walk(inner, scope, true, layout, { ...picture, movement: { range: node.range, x: Number(x), y: Number(y) } });
+            return;
+          }
+          if (call === 'std.scale' && Number(factor) > 0 && named.get('y') === `${factor}%` && named.size === 4 &&
+              named.get('origin')?.replace(/\s/g, '') === 'std.top+std.left' && named.get('reflow') === 'false') {
+            walk(inner, scope, true, layout, { ...picture, scaling: { range: node.range, factor: Number(factor) / 100 } });
+            return;
+          }
+          if (call === 'typist-image-origin' && id && named.size === 0) {
+            walk(inner, scope, true, layout, { ...picture, floatingId: id });
+            return;
+          }
         }
       }
-      if (page && !frame && clipped(node) && singleImage(node)) frame = node.range;
+      if (page && !picture.frame && clipped(node) && singleImage(node)) picture = { ...picture, frame: node.range };
       const positional = contents(args);
       const isLayout = ['grid', 'table', 'stack'].includes(call);
       const closing = args.children.find(child => child.kind === 'RightParen')?.range[0];
       const cells = isLayout ? args.children.filter(child => ['ContentBlock', 'CodeBlock', 'FuncCall'].includes(child.kind)) : [];
+      const stringFields = [];
       if (cells.length > 1) {
         const compatible = cells.filter(part => part.kind === 'ContentBlock' || cells.every(other => other.range[1] <= closing));
         if (compatible.length > 1) arrangements.push({ label: `${call} · Reihenfolge`, cells: compatible.map(part => ({ range: part.range, label: raw(s, markup(part) ?? part).trim().replace(/\s+/g, ' ').slice(0, 64) })) });
@@ -323,26 +343,34 @@ export function inspectBlock(parse, block, { page = false } = {}) {
           if (Object.hasOwn(scalarLabels, name) && ['Int', 'Numeric', 'Float', 'Bool', 'Str', 'None', 'Auto'].includes(value.kind)) {
             fields.push({ type: value.kind === 'Bool' ? 'boolean' : 'scalar', label: scalarLabels[name], range: value.range, value: text });
           } else if (value.kind === 'Str' && titleNames.has(name)) {
-            fields.push({ type: 'string', label: name, range: value.range, value: readString(text) });
+            const field = { type: 'string', label: name, range: value.range, value: readString(text) };
+            stringFields.push(field);
+            fields.push(field);
           } else {
-            walk(value, name, true, layout, movement, frame);
+            walk(value, name, true, layout, picture);
           }
-        } else if (part.kind === 'Str' && !noStrings.has(call) && node.kind === 'FuncCall') {
+        } else if (part.kind === 'Str' && !noStrings.has(call.replace(/^std\./, '')) && node.kind === 'FuncCall') {
           const text = readString(raw(s, part));
           if (text.trim() && !/^(?:#|@|https?:)|[/\\]|\.(?:png|svg|typ|pdf)$/i.test(text)) {
-            fields.push({ type: 'string', label: `${call} · Text`, range: part.range, value: text, ...(page && /^(?:std\.)?text$/.test(call) ? { callRange: node.range, layout } : {}) });
+            const field = { type: 'string', label: `${call} · Text`, range: part.range, value: text };
+            stringFields.push(field);
+            fields.push(field);
           }
         } else if (part.kind === 'ContentBlock') {
           const index = positional.indexOf(part);
           const label = ['aufgabe', 'merkkasten', 'typist-aufgabe', 'typist-merkkasten'].includes(call) ? (index === 0 ? 'Titel' : 'Inhalt') : `${call} · Text`;
-          walk(part, label, true, cell, movement, frame);
+          walk(part, label, true, cell, picture);
         } else {
-          walk(part, call, true, cell, movement, frame);
+          walk(part, call, true, cell, picture);
         }
+      }
+      const directText = /^(?:std\.)?text$/.test(call);
+      if (page && stringFields.length === 1 && (directText || markupCalls.has(node))) {
+        Object.assign(stringFields[0], { callRange: node.range, layout, matchString: !directText });
       }
       return;
     }
-    node.children.forEach(child => walk(child, scope, true, layout, movement, frame));
+    node.children.forEach(child => walk(child, scope, true, layout, picture));
   }
   walk(root, '', page);
   const unique = [...new Map(fields.map(field => [field.range.join(':'), field])).values()];

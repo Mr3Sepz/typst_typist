@@ -1,24 +1,34 @@
 import { editRange, inspectBlock, swapRanges } from './model.js';
+import { imagePlacements, imageRange, pt, ratio, transformedRange } from './image-placement.js';
 
 // The links only exist in a second compiler pass. A link gives us the laid-out
 // rectangles of its content, including text broken across lines or pages.
 export function pageTargets(parse, model, source, namespace) {
   const targets = [];
   const insertions = [];
+  const { placements } = imagePlacements(parse, model);
   let offset = 0;
   for (const block of model.blocks) {
     offset += block.leading.length;
     if (!['setting', 'comment'].includes(block.kind)) {
       const { fields, images } = inspectBlock(parse, block, { page: true });
       for (const target of [...fields.filter(field => field.type === 'rich' || field.callRange), ...images]) {
+        const placement = target.floatingId && placements.get(target.floatingId);
+        if (target.floatingId && !placement) continue;
         const id = targets.length;
-        targets.push({ ...target, id, key: `${block.id}:${target.type}:${target.movement?.range[0] ?? target.frame?.[0] ?? target.range[0]}`, blockId: block.id });
-        const range = target.callRange ?? target.frame ?? target.range;
-        const [start, end] = range;
+        const startOfImage = transformedRange(target)[0];
+        const key = target.floatingId ?? `${block.id}:${target.type}:${startOfImage}`;
+        targets.push({ ...target, id, key, blockId: block.id, placement });
         const url = `"${namespace}${id}"`;
-        const markup = target.type === 'rich';
-        insertions.push({ index: offset + start, text: markup ? `#std.link(${url})[` : `std.link(${url}, `, opening: true });
-        insertions.push({ index: offset + end, text: markup ? ']' : ')', opening: false });
+        if (placement) {
+          insertions.push({ index: placement.markerAt, text: `, preview: ${url}` });
+          continue;
+        }
+        const [start, end] = target.callRange ?? target.frame ?? target.range;
+        const [before, after] = target.matchString ? [`std.link(${url})[#(`, ')]']
+          : target.type === 'rich' ? [`#std.link(${url})[`, ']'] : [`std.link(${url}, `, ')'];
+        insertions.push({ index: offset + start, text: before, opening: true });
+        insertions.push({ index: offset + end, text: after, opening: false });
       }
     }
     offset += block.raw.length;
@@ -34,20 +44,20 @@ export function pageTargets(parse, model, source, namespace) {
   return { targets, mappedSource: insertions.length ? parts.join('') : null, namespace };
 }
 
-const pt = value => `${(Math.round(value * 10) / 10).toString()}pt`;
-
-export function moveImage(source, target, dx, dy) {
-  const movement = target.movement;
-  const x = (movement?.x ?? 0) + dx;
-  const y = (movement?.y ?? 0) + dy;
-  const range = target.frame ?? target.range;
-  const image = source.slice(...range);
-  const updated = Math.abs(x) < .05 && Math.abs(y) < .05 ? image : `std.move(dx: ${pt(x)}, dy: ${pt(y)}, ${image})`;
-  return editRange(source, movement?.range ?? range, updated);
+export function transformImage(source, target, { dx = 0, dy = 0, factor = 1 }) {
+  const x = (target.movement?.x ?? 0) + dx;
+  const y = (target.movement?.y ?? 0) + dy;
+  const size = (target.scaling?.factor ?? 1) * factor;
+  let image = source.slice(...imageRange(target));
+  if (Math.abs(size - 1) >= .00005) {
+    image = `std.scale(x: ${ratio(size)}, y: ${ratio(size)}, origin: std.top + std.left, reflow: false, ${image})`;
+  }
+  if (Math.abs(x) >= .05 || Math.abs(y) >= .05) image = `std.move(dx: ${pt(x)}, dy: ${pt(y)}, ${image})`;
+  return editRange(source, transformedRange(target), image);
 }
 
 export function sameImageGrid(a, b) {
-  return a !== b && a.blockId === b.blockId && a.layout && b.layout && a.layout.group === b.layout.group && a.layout.cell !== b.layout.cell;
+  return a !== b && !a.placement && !b.placement && a.blockId === b.blockId && a.layout && b.layout && a.layout.group === b.layout.group && a.layout.cell !== b.layout.cell;
 }
 
 export function swapImages(source, a, b) {

@@ -16,10 +16,12 @@ npm start
 ## Dokument bearbeiten
 
 - **Öffnen** lädt eine vorhandene `.typ`-Datei. Klick auf Text in der gesetzten Dokumentseite, um ihn dort zu bearbeiten. Die Vorschau wird beim Tippen neu gesetzt. Unter **Start** findest du die Textformatierung.
-- Klick auf ein Bild, um es auszuwählen oder zu ersetzen. Zieh es mit der Maus an eine andere Position auf derselben Seite. Ziehst du ein Bild auf ein zweites Bild desselben Rasters, tauschen beide die Plätze.
+- Zoome mit **Strg/Cmd + Mausrad**, der Trackpad-Geste oder **Strg/Cmd + Plus/Minus**. **Strg/Cmd + 0** stellt die passende Breite wieder her.
+- Klick auf ein Bild, um es auszuwählen oder zu ersetzen. Der Griff unten rechts skaliert das Bild proportional. Zieh es auf die gewünschte Seite oder wähle **Auf Seite …**. Am Rand scrollt die Ansicht beim Ziehen weiter. Legst du ein Bild auf einem zweiten Bild desselben Rasters ab, tauschen beide die Plätze.
 - Aktiviere **Layout → Zellen tauschen**. Zieh einen Griff auf eine andere Zelle desselben Rasters, um den Inhalt der beiden Zellen zu vertauschen. Ein erneuter Klick auf **Zellen tauschen** bringt dich zur Texteingabe zurück.
 - Zieh Bilddateien auf die erste Seite eines normal gesetzten Dokuments, um sie an der Abwurfstelle zu platzieren. Auf weiteren Seiten oder bei expliziten `page`-Aufrufen werden Bilder als Blöcke eingefügt. Beim Speichern legt Typst Typist neue und ersetzte Bilder in `typist-assets` neben der Datei ab. Gib diesen Ordner mit dem Dokument weiter.
 - **Seitenleiste** öffnet die Blöcke und ihre Eigenschaften. Hier kannst du unter anderem Blöcke duplizieren, Layoutwerte ändern und bestehende Aufgaben umordnen. Unter **Einfügen** findest du Unterrichtsbausteine wie Aufgaben, Antwortlinien und ausblendbare Lösungen.
+- **Einfügen → Unterrichtswerkzeuge** bietet Ankreuzaufgaben, Lückentexte, Tabellen, Vokabel- und Messwerttabellen, Koordinatengitter und Notenlinien. Lösungen kannst du für die Druckfassung anzeigen. Tabellenzellen lassen sich über **Eigenschaften → Tabelle bearbeiten** auch dann ausfüllen, wenn sie noch leer sind.
 - Unter **Quellcode** kannst du jederzeit die vollständige Typst-Datei bearbeiten. **PDF exportieren** verwendet denselben Typst-Compiler wie die Vorschau.
 
 Die direkte Bearbeitung ist für Textstellen und Bildaufrufe verfügbar, die der Editor eindeutig der geöffneten Datei zuordnen kann. Für berechnete Inhalte, importierte Vorlagen und Funktionslogik stehen die Seitenleiste und der Quellcode zur Verfügung.

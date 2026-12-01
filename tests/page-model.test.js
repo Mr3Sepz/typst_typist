@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { parse } from '@r4ai/typst-ast-node';
 import { NodeCompiler } from '@myriaddreamin/typst-ts-node-compiler';
 import { readDocument } from '../src/model.js';
-import { moveImage, pageTargets, positionedImage, sameImageGrid, sameLayoutGroup, swapImages } from '../src/page-model.js';
+import { pageTargets, positionedImage, sameImageGrid, sameLayoutGroup, swapImages, transformImage } from '../src/page-model.js';
 
 const namespace = 'https://typist.invalid/edit/test/';
 const map = source => pageTargets(parse, readDocument(parse, source), source, namespace);
@@ -39,10 +39,10 @@ test('moves a clipped image with its frame and updates its existing offset on su
   const source = '#block(width: 36pt, height: 24pt, clip: true)[#image("rot.svg", width: 45pt)]';
   const [image] = map(source).targets;
   assert.equal(source.slice(...image.sourceRange), '"rot.svg"');
-  const moved = moveImage(source, image, 12, -9);
+  const moved = transformImage(source, image, { dx: 12, dy: -9 });
   assert.match(moved, /^#std\.move\(dx: 12pt, dy: -9pt, block\(/);
   const [next] = map(moved).targets;
-  assert.equal(moveImage(moved, next, -12, 9), source);
+  assert.equal(transformImage(moved, next, { dx: -12, dy: 9 }), source);
 });
 
 test('swaps just the selected images within their shared grid', () => {
@@ -51,4 +51,32 @@ test('swaps just the selected images within their shared grid', () => {
   assert(sameImageGrid(red, blue));
   assert(sameLayoutGroup({ ...red.layout, blockId: red.blockId }, { ...blue.layout, blockId: blue.blockId }));
   assert.equal(swapImages(block, red, blue), '#grid(columns: 2, [#image("blau.svg")], [#image("rot.svg")])');
+});
+
+test('marks a visible string passed to a formatting helper while keeping its argument a string', () => {
+  const source = '#let rubrik(titel) = [■ #strong(upper(titel))]\n#rubrik("AUFGABEN")#h(2pt) weiterer Text';
+  const { mappedSource, targets } = map(source);
+  const target = targets.find(item => item.value === 'AUFGABEN');
+  assert(target?.matchString);
+  assert.match(mappedSource, /#std\.link\("https:\/\/typist\.invalid\/edit\/test\/\d+"\)\[#\(rubrik\("AUFGABEN"\)\)\]#h/);
+  const result = NodeCompiler.create().compile({ mainFileContent: mappedSource });
+  assert(result.result, JSON.stringify(result.takeError()?.shortDiagnostics));
+});
+
+test('applies repeated proportional size changes without nesting transformations', () => {
+  const source = '#image("grafik.svg", width: 90pt)';
+  const [image] = map(source).targets;
+  const resized = transformImage(source, image, { factor: 1.25, dx: 7 });
+  const [transformed] = map(resized).targets;
+  assert.equal(transformed.scaling.factor, 1.25);
+  assert.equal(transformed.movement.x, 7);
+  assert.equal(transformImage(resized, transformed, { factor: .8, dx: -7 }), source);
+});
+
+test('keeps explicit line breaks at editable span boundaries outside preview markers', () => {
+  const source = '#rect(width: 8pt) \\\n#strong[Erster Satz] \\\n#set text(size: 12pt)\nZweiter Satz.';
+  const { mappedSource } = map(source);
+  assert.equal(readDocument(parse, mappedSource).errors.length, 0);
+  assert(!mappedSource.includes('\\]'));
+  assert(NodeCompiler.create().compile({ mainFileContent: mappedSource }).result);
 });
