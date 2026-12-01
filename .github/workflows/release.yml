@@ -32,9 +32,15 @@ jobs:
           [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
           [[ "$BUILD_RUN" =~ ^[0-9]+$ ]]
           release_target=$(gh release view "$RELEASE_TAG" --json targetCommitish --jq '.targetCommitish')
-          tag_sha=$(gh api "repos/$GH_REPO/commits/$RELEASE_TAG" --jq '.sha' 2>/dev/null || true)
-          expected_sha=${tag_sha:-$release_target}
-          [[ "$expected_sha" =~ ^[0-9a-f]{40}$ ]]
+          if tag_sha=$(gh api "repos/$GH_REPO/commits/$RELEASE_TAG" --jq '.sha' 2>/dev/null); then
+            expected_sha=$tag_sha
+          else
+            expected_sha=$release_target
+          fi
+          if [[ ! "$expected_sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo 'Der Release muss auf einen konkreten Commit oder Tag zeigen.' >&2
+            exit 1
+          fi
           gh api "repos/$GH_REPO/actions/runs/$BUILD_RUN" | jq -e --arg sha "$expected_sha" --arg repo "$GH_REPO" '
             .head_sha == $sha and .head_repository.full_name == $repo and
             .path == ".github/workflows/build.yml" and .conclusion == "success"
