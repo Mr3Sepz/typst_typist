@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; worker-src 'self' blob:; connect-src 'self'; object-src 'none'; base-uri 'none'">
+  <title>Typst Typist</title>
+</head>
+<body>
+  <header class="top">
+    <div class="brand"><div class="brand-sign" data-icon="files"></div><span>Typst Typist</span></div>
+    <div class="document-title"><span id="title">Arbeitsblatt</span><span id="save-state">Lokal</span></div>
+    <div class="top-actions">
+      <button data-action="open" class="button" title="Typst-Datei öffnen"><i data-icon="folder-open"></i><span>Öffnen</span></button>
+      <button data-action="save" class="button" title="Typst-Datei speichern"><i data-icon="save"></i><span>Speichern</span></button>
+      <button data-action="export" class="button primary"><i data-icon="download"></i><span>PDF exportieren</span></button>
+    </div>
+  </header>
+  <div class="ribbon">
+    <div class="ribbon-row">
+      <nav class="ribbon-tabs" aria-label="Werkzeuge">
+        <button data-tab="start" aria-selected="true">Start</button><button data-tab="insert" aria-selected="false">Einfügen</button><button data-tab="layout" aria-selected="false">Layout</button>
+      </nav>
+      <div class="switch" aria-label="Editoransicht"><button data-mode="visual" aria-pressed="true"><i data-icon="pen-line"></i> Bearbeiten</button><button data-mode="code" aria-pressed="false"><i data-icon="code-xml"></i> Quellcode</button></div>
+    </div>
+    <div class="ribbon-tools" id="tools" aria-label="Bearbeitungswerkzeuge"></div>
+  </div>
+  <main class="workspace" id="workspace">
+    <aside class="navigation" aria-label="Dokumentnavigation">
+      <div class="nav-title"><i data-icon="list-tree"></i><h2>Gliederung</h2></div>
+      <div id="outline" class="outline"></div>
+      <div class="nav-bottom"><button class="button" data-action="new"><i data-icon="file-plus-2"></i> Neues Arbeitsblatt</button></div>
+    </aside>
+    <section class="editor-panel" aria-label="Dokument bearbeiten">
+      <div class="panel-bar"><div class="panel-title"><i data-icon="file-text"></i><h2 id="editor-label">Dokument</h2></div><button id="setup-toggle" class="button quiet" data-action="setup"><i data-icon="settings-2"></i> Typst-Einstellungen</button></div>
+      <div id="editor-scroll" class="editor-scroll">
+        <div id="sheet" class="sheet" aria-label="Dokumentblöcke"></div>
+        <div id="editor-error" class="editor-error" hidden></div>
+      </div>
+      <div id="code-wrap" class="code-wrap" hidden>
+        <pre id="line-numbers" aria-hidden="true"></pre>
+        <textarea id="code" aria-label="Typst-Quellcode" spellcheck="false" wrap="off"></textarea>
+      </div>
+    </section>
+    <aside id="right-panel" class="right-panel" aria-label="Vorschau und Eigenschaften">
+      <div class="panel-bar right-bar">
+        <div class="panel-tabs"><button data-right="preview" aria-pressed="true"><i data-icon="panels-top-left"></i> Vorschau</button><button data-right="properties" aria-pressed="false"><i data-icon="sliders-horizontal"></i> Eigenschaften</button></div>
+        <button class="icon-button" data-action="toggle-preview" title="Rechte Seitenleiste ausblenden" aria-label="Rechte Seitenleiste ausblenden"><i data-icon="panel-right-close"></i></button>
+      </div>
+      <div class="right-content" id="preview-pane">
+        <div id="diagnostics" class="diagnostics" role="status" hidden></div>
+        <div class="preview-scroll" id="preview-scroll"><div class="render-state" id="render-state">Vorschau wird erstellt …</div><div class="pdf-pages" id="pdf-pages"></div></div>
+        <div class="preview-controls">
+          <button class="icon-button" data-action="prev-page" title="Vorherige Seite" aria-label="Vorherige Seite"><i data-icon="chevron-left"></i></button><span id="page-count">–</span><button class="icon-button" data-action="next-page" title="Nächste Seite" aria-label="Nächste Seite"><i data-icon="chevron-right"></i></button>
+          <div class="preview-zoom"><button class="icon-button" data-action="zoom-out" title="Verkleinern" aria-label="Verkleinern"><i data-icon="minus"></i></button><button class="zoom-value" data-action="zoom-reset" id="zoom" title="An Breite anpassen">Breite</button><button class="icon-button" data-action="zoom-in" title="Vergrößern" aria-label="Vergrößern"><i data-icon="plus"></i></button></div>
+        </div>
+      </div>
+      <div class="properties" id="properties" hidden></div>
+    </aside>
+  </main>
+  <footer class="status">
+    <div id="status-message" role="status"><span class="status-dot"></span><span>Bereit</span></div>
+    <div class="status-right"><span id="word-count"></span><button data-action="toggle-preview" class="button quiet"><i data-icon="panel-right"></i> Seitenleiste</button></div>
+  </footer>
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>

@@ -1,0 +1,68 @@
+{
+  "name": "typst-typist",
+  "version": "0.1.0",
+  "description": "Lokaler grafischer Typst-Editor für Unterrichtsmaterialien",
+  "author": "Typst Typist Contributors",
+  "private": true,
+  "main": "app/main.cjs",
+  "scripts": {
+    "start": "npm run build && electron .",
+    "build": "vite build",
+    "test": "node --test tests/*.test.js",
+    "package": "npm run build && electron-builder --publish never"
+  },
+  "dependencies": {
+    "@myriaddreamin/typst-ts-node-compiler": "0.7.0",
+    "@r4ai/typst-ast-node": "0.3.0",
+    "@r4ai/typst-ast-web": "0.3.0",
+    "@tiptap/core": "^3.0.0",
+    "@tiptap/starter-kit": "^3.0.0",
+    "lucide": "npm:lucide-static@^0.468.0",
+    "pdfjs-dist": "^5.7.284"
+  },
+  "devDependencies": {
+    "electron": "^42.0.0",
+    "electron-builder": "^26.0.0",
+    "vite": "^8.0.0"
+  },
+  "build": {
+    "appId": "de.typsttypist.editor",
+    "productName": "Typst Typist",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "app/**/*",
+      "dist/**/*",
+      "package.json",
+      "!node_modules/@r4ai/**",
+      "!node_modules/@tiptap/**",
+      "!node_modules/lucide/**",
+      "!node_modules/pdfjs-dist/**"
+    ],
+    "linux": {
+      "target": [
+        "AppImage"
+      ],
+      "category": "Office"
+    },
+    "mac": {
+      "target": [
+        "dmg"
+      ],
+      "category": "public.app-category.productivity"
+    },
+    "win": {
+      "target": [
+        "nsis"
+      ]
+    },
+    "asarUnpack": [
+      "**/*.node"
+    ]
+  },
+  "type": "module",
+  "engines": {
+    "node": ">=22.12.0"
+  }
+}
