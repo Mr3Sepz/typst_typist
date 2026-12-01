@@ -139,12 +139,13 @@ function processRender(input) {
   return promise;
 }
 
-async function compile(active, source) {
+async function compile(active, source, mappedSource) {
   validateSource(source);
+  if (mappedSource && Buffer.byteLength(mappedSource) > maxSource * 2) mappedSource = null;
   const file = entry(active);
   const assets = [...active.assets].filter(([name]) => source.includes(name))
     .map(([name, content]) => [path.join(path.dirname(file), name), content]);
-  return processRender({ root: active.root, file, source, assets });
+  return processRender({ root: active.root, file, source, assets, mappedSource });
 }
 
 async function atomicWrite(file, data) {
@@ -278,7 +279,7 @@ handle('save', async (id, source, suggestedName, saveAs) => {
   active.originalHash = hash(source);
   return { name: path.basename(file), root: active.root };
 });
-handle('preview', (id, source) => compile(requireSession(id), source));
+handle('preview', (id, source, mappedSource) => compile(requireSession(id), source, mappedSource));
 handle('export-pdf', async (id, source, suggestedName) => {
   const active = requireSession(id);
   const result = await compile(active, source);
@@ -290,9 +291,9 @@ handle('export-pdf', async (id, source, suggestedName) => {
   await atomicWrite(file, result.pdf);
   return { name: path.basename(file) };
 });
-handle('pick-images', async id => {
+handle('pick-images', async (id, single = false) => {
   const active = requireSession(id);
-  const result = await dialog.showOpenDialog(window, { filters: [imageFilter], properties: ['openFile', 'multiSelections'] });
+  const result = await dialog.showOpenDialog(window, { filters: [imageFilter], properties: single ? ['openFile'] : ['openFile', 'multiSelections'] });
   if (result.canceled) return [];
   const images = [];
   for (const file of result.filePaths) images.push([path.basename(file), await readImage(file)]);

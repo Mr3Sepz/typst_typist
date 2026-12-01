@@ -3,7 +3,7 @@ const { NodeCompiler } = require('@myriaddreamin/typst-ts-node-compiler');
 let compiler;
 let compilerRoot;
 
-function render({ root, file, source, assets }) {
+function render({ root, file, source, assets, mappedSource }) {
   if (root !== compilerRoot) {
     compiler = NodeCompiler.create({ workspace: root });
     compilerRoot = root;
@@ -25,7 +25,18 @@ function render({ root, file, source, assets }) {
   if (!document) {
     return { diagnostics: diagnostics.length ? diagnostics : [{ severity: 'error', message: 'Typst konnte das Dokument nicht setzen.' }] };
   }
-  return { pdf: new Uint8Array(compiler.pdf(document)), pages: document.numOfPages, diagnostics };
+  const pdf = new Uint8Array(compiler.pdf(document));
+  let mapPdf;
+  if (mappedSource) {
+    try {
+      compiler.addSource(file, mappedSource);
+      const marked = compiler.compile({ mainFilePath: file }).result;
+      if (marked?.numOfPages === document.numOfPages) mapPdf = new Uint8Array(compiler.pdf(marked));
+    } catch {
+      // A project can redefine links. The original preview still renders.
+    }
+  }
+  return { pdf, mapPdf, diagnostics };
 }
 
 process.parentPort.on('message', ({ data }) => {

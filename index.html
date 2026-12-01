@@ -25,29 +25,15 @@
     </div>
     <div class="ribbon-tools" id="tools" aria-label="Bearbeitungswerkzeuge"></div>
   </div>
-  <main class="workspace" id="workspace">
+  <main class="workspace wide" id="workspace">
     <aside class="navigation" aria-label="Dokumentnavigation">
       <div class="nav-title"><i data-icon="list-tree"></i><h2>Gliederung</h2></div>
       <div id="outline" class="outline"></div>
       <div class="nav-bottom"><button class="button" data-action="new"><i data-icon="file-plus-2"></i> Neues Arbeitsblatt</button></div>
     </aside>
     <section class="editor-panel" aria-label="Dokument bearbeiten">
-      <div class="panel-bar"><div class="panel-title"><i data-icon="file-text"></i><h2 id="editor-label">Dokument</h2></div><button id="setup-toggle" class="button quiet" data-action="setup"><i data-icon="settings-2"></i> Typst-Einstellungen</button></div>
-      <div id="editor-scroll" class="editor-scroll">
-        <div id="sheet" class="sheet" aria-label="Dokumentblöcke"></div>
-        <div id="editor-error" class="editor-error" hidden></div>
-      </div>
-      <div id="code-wrap" class="code-wrap" hidden>
-        <pre id="line-numbers" aria-hidden="true"></pre>
-        <textarea id="code" aria-label="Typst-Quellcode" spellcheck="false" wrap="off"></textarea>
-      </div>
-    </section>
-    <aside id="right-panel" class="right-panel" aria-label="Vorschau und Eigenschaften">
-      <div class="panel-bar right-bar">
-        <div class="panel-tabs"><button data-right="preview" aria-pressed="true"><i data-icon="panels-top-left"></i> Vorschau</button><button data-right="properties" aria-pressed="false"><i data-icon="sliders-horizontal"></i> Eigenschaften</button></div>
-        <button class="icon-button" data-action="toggle-preview" title="Rechte Seitenleiste ausblenden" aria-label="Rechte Seitenleiste ausblenden"><i data-icon="panel-right-close"></i></button>
-      </div>
-      <div class="right-content" id="preview-pane">
+      <div class="panel-bar"><div class="panel-title"><i data-icon="file-text"></i><h2 id="editor-label">Dokument</h2></div><button id="blocks-toggle" class="button quiet" data-action="toggle-preview" aria-controls="right-panel" aria-expanded="false"><i data-icon="panel-right"></i> Seitenleiste</button></div>
+      <div class="document-pages" id="preview-pane">
         <div id="diagnostics" class="diagnostics" role="status" hidden></div>
         <div class="preview-scroll" id="preview-scroll"><div class="render-state" id="render-state">Vorschau wird erstellt …</div><div class="pdf-pages" id="pdf-pages"></div></div>
         <div class="preview-controls">
@@ -55,12 +41,27 @@
           <div class="preview-zoom"><button class="icon-button" data-action="zoom-out" title="Verkleinern" aria-label="Verkleinern"><i data-icon="minus"></i></button><button class="zoom-value" data-action="zoom-reset" id="zoom" title="An Breite anpassen">Breite</button><button class="icon-button" data-action="zoom-in" title="Vergrößern" aria-label="Vergrößern"><i data-icon="plus"></i></button></div>
         </div>
       </div>
+      <div id="code-wrap" class="code-wrap" hidden>
+        <pre id="line-numbers" aria-hidden="true"></pre>
+        <textarea id="code" aria-label="Typst-Quellcode" spellcheck="false" wrap="off"></textarea>
+      </div>
+    </section>
+    <aside id="right-panel" class="right-panel" aria-label="Blöcke und Eigenschaften" hidden>
+      <div class="panel-bar right-bar">
+        <div class="panel-tabs"><button data-right="blocks" aria-pressed="true"><i data-icon="panels-top-left"></i> Blöcke</button><button data-right="properties" aria-pressed="false"><i data-icon="sliders-horizontal"></i> Eigenschaften</button></div>
+        <button class="icon-button" data-action="toggle-preview" title="Seitenleiste schließen" aria-label="Seitenleiste schließen"><i data-icon="panel-right-close"></i></button>
+      </div>
+      <div id="editor-scroll" class="editor-scroll">
+        <button id="setup-toggle" class="button quiet" data-action="setup"><i data-icon="settings-2"></i> Typst-Einstellungen</button>
+        <div id="sheet" class="sheet" aria-label="Dokumentblöcke"></div>
+        <div id="editor-error" class="editor-error" hidden></div>
+      </div>
       <div class="properties" id="properties" hidden></div>
     </aside>
   </main>
   <footer class="status">
     <div id="status-message" role="status"><span class="status-dot"></span><span>Bereit</span></div>
-    <div class="status-right"><span id="word-count"></span><button data-action="toggle-preview" class="button quiet"><i data-icon="panel-right"></i> Seitenleiste</button></div>
+    <div class="status-right"><span id="word-count"></span></div>
   </footer>
   <script type="module" src="/src/main.js"></script>
 </body>

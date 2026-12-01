@@ -4,6 +4,7 @@ import library from '../templates/unterricht.typ?raw';
 import example from '../templates/beispiel.typ?raw';
 import { renderIcons } from './icons.js';
 import { Preview } from './preview.js';
+import { moveImage, pageTargets, positionedImage, swapImages } from './page-model.js';
 import { richEditor } from './rich.js';
 import {
   readDocument, writeDocument, getBlock, richBlock, isSetup, markupJSON, writeRich, inspectBlock,
@@ -37,8 +38,9 @@ let active = null;
 let setup = false;
 let mode = 'visual';
 let tab = 'start';
-let right = 'preview';
-let hiddenRight = false;
+let right = 'blocks';
+let hiddenRight = true;
+let inlineEdit = null;
 let dialogOpen = false;
 let undo = [];
 let redo = [];
@@ -135,6 +137,21 @@ const preview = new Preview($('preview-scroll'), $('pdf-pages'), (number, count)
   $('page-count').textContent = count ? `${number} / ${count}` : '–';
   document.querySelector('[data-action="prev-page"]').disabled = number <= 1;
   document.querySelector('[data-action="next-page"]').disabled = number >= count;
+}, {
+  isCurrent: mapping => mode === 'visual' && mapping?.source === source && mapping.sessionId === session?.id,
+  onText: openPageText,
+  onSelect: target => {
+    finishEditing();
+    select(target.blockId);
+  },
+  onMove: movePageImage,
+  onReplace: replacePageImage,
+  onArrange: swapPageCells,
+  onRender: (page, size, areas) => {
+    if (!inlineEdit || inlineEdit.host.parentElement !== page) return;
+    const area = areas.find(item => item.target.key === inlineEdit.key);
+    if (area) anchorEditor(inlineEdit.host, page, size, area);
+  },
 });
 function showDiagnostics(diagnostics) {
   const container = $('diagnostics');
@@ -144,6 +161,7 @@ function showDiagnostics(diagnostics) {
 }
 function queuePreview(delay = 350) {
   ++previewToken;
+  preview.invalidate();
   clearTimeout(previewTimer);
   previewTimer = setTimeout(renderPreview, delay);
 }
@@ -156,11 +174,16 @@ async function renderPreview() {
   previewBusy = true;
   const token = previewToken;
   try {
-    const result = await api.preview(session.id, source);
+    const input = source;
+    const sessionId = session.id;
+    const mapping = mode === 'visual' && !model.errors.length
+      ? { ...pageTargets(parse, model, input, `https://typist.invalid/edit/${crypto.randomUUID()}/`), source: input, sessionId }
+      : null;
+    const result = await api.preview(sessionId, input, mapping?.mappedSource);
     if (token !== previewToken) return;
     showDiagnostics(result.diagnostics);
     if (result.pdf) {
-      await preview.show(result.pdf);
+      await preview.show(result.pdf, result.mapPdf, mapping);
       if (token !== previewToken) return;
       $('render-state').hidden = true;
       status('Bereit');
@@ -207,12 +230,18 @@ function richDoc(block) {
   return markupJSON(block.raw, getBlock(parse, block).nodes);
 }
 function finishEditing() {
-  if (!active) return;
+  const pageEdit = inlineEdit;
+  inlineEdit = null;
+  pageEdit?.host.remove();
+  if (!active) {
+    if (pageEdit) updateToolState();
+    return;
+  }
   const previous = active;
   active = null;
   const content = previous.editor.getJSON();
   previous.editor.destroy();
-  if (previous.host.isConnected) showRich(previous.host, content);
+  if (previous.host.isConnected && !pageEdit) showRich(previous.host, content);
   updateToolState();
 }
 function mountEditor(host, doc, update, oneLine = false) {
@@ -225,6 +254,92 @@ function mountEditor(host, doc, update, oneLine = false) {
   editor.on('transaction', updateToolState);
   updateToolState();
   return editor;
+}
+function anchorEditor(host, page, size, area) {
+  const { left, top, width, height } = area.bounds;
+  const font = area.font?.size ?? 11;
+  host.style.left = `${Math.max(0, left - 2) / size.width * 100}%`;
+  host.style.top = `${Math.max(0, top + Math.max(0, height - font) * (area.rects.length === 1 ? .2 : 0)) / size.height * 100}%`;
+  host.style.width = `${Math.min(size.width - left, Math.max(font * 3, width + font * 1.15)) / size.width * 100}%`;
+  host.style.fontSize = `${font / size.width * 100}cqw`;
+  host.style.fontFamily = area.font?.family ?? 'serif';
+  const canvas = page.querySelector('.page-paint');
+  if (canvas) {
+    const x = Math.max(0, Math.min(canvas.width - 1, Math.floor((left - 1) / size.width * canvas.width)));
+    const y = Math.max(0, Math.min(canvas.height - 1, Math.floor((top + .2) / size.height * canvas.height)));
+    const pixel = canvas.getContext('2d').getImageData(x, y, 1, 1).data;
+    host.style.backgroundColor = pixel[0] + pixel[1] + pixel[2] > 305 ? `rgb(${pixel[0]} ${pixel[1]} ${pixel[2]})` : '#f7fbf6';
+  }
+}
+function openPageText(page, size, area, event) {
+  const { target } = area;
+  const block = model.blocks.find(item => item.id === target.blockId);
+  if (!block) return;
+  finishEditing();
+  select(block.id);
+  const field = { ...target, range: [...target.range] };
+  const host = el('div', 'page-inline-editor');
+  page.append(host);
+  anchorEditor(host, page, size, area);
+  host.addEventListener('keydown', key => {
+    if (key.key !== 'Escape') return;
+    key.preventDefault();
+    finishEditing();
+  });
+  if (field.type === 'string') {
+    inlineEdit = { key: target.key, host, plain: true };
+    const input = el('textarea');
+    input.setAttribute('aria-label', 'Text auf der Seite bearbeiten');
+    input.value = field.value;
+    input.rows = Math.max(1, area.rects.length);
+    input.addEventListener('input', () => patchField(block, field, JSON.stringify(input.value), [field]));
+    host.append(input);
+    input.focus({ preventScroll: true });
+    input.setSelectionRange(input.value.length, input.value.length);
+    updateToolState();
+    return;
+  }
+  const editor = mountEditor(host, field.content, content => {
+    patchField(block, field, writeRich(content), [field]);
+  });
+  inlineEdit = { key: target.key, host };
+  const position = event.detail ? editor.view.posAtCoords({ left: event.clientX, top: event.clientY })?.pos : null;
+  editor.commands.focus(position ?? 'end', { scrollIntoView: false });
+}
+function movePageImage(target, dx, dy, swap) {
+  const block = model.blocks.find(item => item.id === target.blockId);
+  if (!block) return;
+  finishEditing();
+  block.raw = swap ? swapImages(block.raw, target, swap) : moveImage(block.raw, target, dx, dy);
+  commitModel();
+  refresh();
+  status(swap ? 'Bilder getauscht' : 'Bild verschoben');
+}
+
+function replacePageImage(target) {
+  const block = model.blocks.find(item => item.id === target.blockId);
+  if (!block || !target.sourceRange) return;
+  return withDialog(async () => {
+    const snapshot = source;
+    const [image] = await api.pickImages(session.id, true);
+    if (!image || snapshot !== source) return;
+    block.raw = editRange(block.raw, target.sourceRange, JSON.stringify(image.path));
+    commitModel();
+    refresh();
+    status('Bild ersetzt');
+  });
+}
+function swapPageCells(first, second) {
+  const block = model.blocks.find(item => item.id === first.blockId);
+  if (!block) return;
+  const [a, b] = [first.range, second.range].sort((x, y) => x[0] - y[0]);
+  if (a[1] > b[0]) return;
+  finishEditing();
+  block.raw = swapRanges(block.raw, a, b);
+  commitModel();
+  select(block.id);
+  refresh();
+  status('Layoutzellen getauscht');
 }
 function editBlock(block, host, point) {
   if (active?.host === host) return;
@@ -323,8 +438,15 @@ function renderOutline() {
     node.setAttribute('aria-current', selected === block.id);
     node.addEventListener('click', () => {
       if (mode === 'code') setMode('visual');
-      select(model.blocks.find(item => item.raw === block.raw)?.id ?? block.id);
-      sheet.querySelector('.selected')?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      const current = model.blocks.find(item => item.id === block.id) ?? model.blocks.find(item => item.raw === block.raw);
+      if (!current) return;
+      select(current.id);
+      const hit = $('pdf-pages').querySelector(`[data-target^="${current.id}:"]`);
+      if (hit) hit.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      else {
+        setRight('blocks');
+        sheet.querySelector('.selected')?.scrollIntoView({ block: 'nearest' });
+      }
     });
     container.append(node);
   }
@@ -355,14 +477,14 @@ function select(id) {
   selected = id;
   for (const card of sheet.querySelectorAll('.block')) card.classList.toggle('selected', card.dataset.id === id);
   renderOutline();
-  if (right === 'properties') renderProperties();
+  if (!hiddenRight && right === 'properties') renderProperties();
   updateToolState();
 }
 function refresh() {
   finishEditing();
-  if (mode === 'visual') renderSheet();
+  if (mode === 'visual' && !hiddenRight && right === 'blocks') renderSheet();
   renderOutline();
-  if (right === 'properties') renderProperties();
+  if (!hiddenRight && right === 'properties') renderProperties();
   updateTitle();
   updateToolState();
   $('word-count').textContent = `${model.blocks.filter(block => !isSetup(block)).length} Blöcke`;
@@ -384,6 +506,7 @@ function patchField(block, field, value, ranges) {
     renderIcons(replacement);
   }
   renderOutline();
+  if (inlineEdit && !hiddenRight && right === 'properties') renderProperties();
 }
 function renderProperties() {
   props.replaceChildren();
@@ -510,7 +633,7 @@ function renderRibbon() {
     group(button('Bild', 'image', 'image'), button('Absatz', 'plus', 'paragraph'), button('Seitenumbruch', 'separator-horizontal', 'pagebreak'));
     group(...Object.entries(labels).filter(([key]) => !['image', 'pagebreak'].includes(key)).map(([key, [label, symbol]]) => button(label, symbol, key)));
   } else {
-    group(button('Nach oben', 'arrow-up', 'up'), button('Nach unten', 'arrow-down', 'down'));
+    group(button('Zellen tauschen', 'grid-3x3', 'arrange-page'), button('Nach oben', 'arrow-up', 'up'), button('Nach unten', 'arrow-down', 'down'));
     group(button('Seiteneinstellungen', 'panel-top', 'page-settings'), button('Eigenschaften', 'sliders-horizontal', 'properties'), button('Projektordner', 'folder-open', 'root'));
   }
   tools.replaceChildren(...groups);
@@ -524,9 +647,12 @@ function updateToolState() {
     const action = node.dataset.action;
     if (action === 'undo') node.disabled = !undo.length;
     else if (action === 'redo') node.disabled = !redo.length;
-    else if (action.startsWith('format-')) {
+    else if (action === 'arrange-page') {
+      node.classList.toggle('active', preview.arrange);
+      node.setAttribute('aria-pressed', preview.arrange);
+    } else if (action.startsWith('format-')) {
       const mark = action.slice(7);
-      node.disabled = !editor && (!selectedBlock || !richBlock(selectedBlock.kind));
+      node.disabled = !!inlineEdit?.plain || !editor && (!selectedBlock || !richBlock(selectedBlock.kind));
       const on = Boolean(editor?.isActive(mark));
       node.classList.toggle('active', on);
       node.setAttribute('aria-pressed', on);
@@ -534,15 +660,20 @@ function updateToolState() {
     else if (['bullet', 'numbered'].includes(action)) node.classList.toggle('active', selectedBlock?.kind === action);
   }
   const style = $('text-style');
-  if (style) style.value = selectedBlock?.kind === 'heading' ? (getBlock(parse, selectedBlock).marker?.length > 1 ? 'subheading' : 'heading') : 'paragraph';
+  if (style) {
+    style.disabled = !selectedBlock || !richBlock(selectedBlock.kind);
+    style.value = selectedBlock?.kind === 'heading' ? (getBlock(parse, selectedBlock).marker?.length > 1 ? 'subheading' : 'heading') : 'paragraph';
+  }
 }
 function setMode(next) {
   if (mode === next) return;
   finishEditing();
   mode = next;
-  $('editor-scroll').hidden = mode === 'code';
+  preview.setArrange(false);
+  $('preview-pane').hidden = mode === 'code';
+  $('editor-scroll').hidden = mode === 'code' || right !== 'blocks';
   $('code-wrap').hidden = mode !== 'code';
-  $('setup-toggle').hidden = mode === 'code';
+  $('blocks-toggle').disabled = mode === 'code';
   $('editor-label').textContent = mode === 'code' ? 'Typst-Quellcode' : 'Dokument';
   for (const node of document.querySelectorAll('[data-mode]')) node.setAttribute('aria-pressed', node.dataset.mode === mode);
   if (mode === 'visual') {
@@ -551,27 +682,35 @@ function setMode(next) {
     selected = model.blocks.find(block => block.raw === previous?.raw)?.id ?? null;
     refresh();
   } else {
+    showRight(false);
     updateCode();
     code.focus();
   }
   renderRibbon();
+  queuePreview(50);
 }
 function setRight(next) {
   if (right !== next || next === 'properties') finishEditing();
   right = next;
-  if (hiddenRight) toggleRight();
-  $('preview-pane').hidden = right !== 'preview';
+  if (hiddenRight) showRight(true);
+  else paintRight();
+}
+function paintRight() {
+  $('editor-scroll').hidden = right !== 'blocks';
   props.hidden = right !== 'properties';
   for (const node of document.querySelectorAll('[data-right]')) node.setAttribute('aria-pressed', node.dataset.right === right);
   if (right === 'properties') renderProperties();
-  else preview.fit();
+  else renderSheet();
 }
-function toggleRight() {
-  hiddenRight = !hiddenRight;
+function showRight(show) {
+  hiddenRight = !show;
   $('right-panel').hidden = hiddenRight;
+  $('blocks-toggle').setAttribute('aria-expanded', show);
   $('workspace').classList.toggle('wide', hiddenRight);
-  if (!hiddenRight) preview.fit();
+  if (show) paintRight();
+  preview.fit();
 }
+function toggleRight() { showRight(hiddenRight); }
 function scrollBlock(block, edit = false) {
   const body = sheet.querySelector(`[data-id="${block.id}"] .block-body`);
   body?.scrollIntoView({ block: 'nearest' });
@@ -583,6 +722,7 @@ function blockFrom(text, kind) {
 }
 function insert(text, { after = focusedBlock(), empty = false, focus = false } = {}) {
   if (mode !== 'visual' || model.errors.length) return;
+  if (focus && (hiddenRight || right !== 'blocks')) setRight('blocks');
   const list = (Array.isArray(text) ? text : [text]).map(item => blockFrom(item, empty ? 'paragraph' : undefined));
   const index = after ? blockIndex(after) + 1 : model.blocks.length;
   const [block] = insertBlocks(model, index, list);
@@ -623,10 +763,14 @@ function applyStyle(style) {
   block.raw = writeRich(doc, block.kind, style === 'subheading' ? '==' : undefined);
   commitModel();
   refresh();
-  scrollBlock(block, true);
+  if (!hiddenRight && right === 'blocks') scrollBlock(block, true);
 }
 function applyFormat(mark) {
-  if (!active && focusedBlock() && richBlock(focusedBlock().kind)) scrollBlock(focusedBlock(), true);
+  if (inlineEdit?.plain) return;
+  if (!active && focusedBlock() && richBlock(focusedBlock().kind)) {
+    setRight('blocks');
+    scrollBlock(focusedBlock(), true);
+  }
   active?.editor.chain().focus().toggleMark(mark).run();
 }
 function reorder(block, direction) {
@@ -711,6 +855,7 @@ async function mayDiscard() {
 }
 function load(document, fallback) {
   finishEditing();
+  preview.setArrange(false);
   session = document;
   source = document.name ? document.source : fallback;
   saved = source;
@@ -722,7 +867,8 @@ function load(document, fallback) {
   selected = null;
   model = readDocument(parse, source);
   setMode('visual');
-  setRight('preview');
+  right = 'blocks';
+  showRight(false);
   updateTitle();
   refresh();
   preview.reset();
@@ -739,9 +885,26 @@ async function withDialog(callback) {
   catch (error) { status(error.message.replace(/^Error invoking remote method '[^']+': Error: /, ''), true); }
   finally { dialogOpen = false; }
 }
-function insertImages(images, after) {
+function insertImages(images, after, position) {
   if (!images.length) return;
-  insert(images.map(image => `#image(${JSON.stringify(image.path)}, width: 65%)`), { after });
+  const first = model.blocks.findIndex(block => !isSetup(block));
+  // Inserting before the first content block gives us a stable origin on page one.
+  const firstBlock = model.blocks[first];
+  if (position && position.page === 1 && firstBlock && getBlock(parse, firstBlock).call !== 'page') {
+    const width = Math.min(115, position.width * .25);
+    const blocks = images.map((image, index) => {
+      const x = Math.min(position.x + index * 12, position.width - width);
+      const y = Math.min(position.y + index * 12, position.height - width / 2);
+      return blockFrom(positionedImage(image.path, Math.max(0, x), Math.max(0, y), width));
+    });
+    const [added] = insertBlocks(model, first, blocks);
+    selected = added.id;
+    commitModel();
+    refresh();
+    status('Bild auf Seite eingefügt');
+  } else {
+    insert(images.map(image => `#image(${JSON.stringify(image.path)}, width: 65%)`), { after });
+  }
 }
 async function action(name, trigger) {
   const block = trigger?.closest('.block') ? model.blocks.find(item => item.id === trigger.closest('.block').dataset.id) : focusedBlock();
@@ -766,7 +929,7 @@ async function action(name, trigger) {
     status('PDF wird erstellt …');
     const result = await api.exportPdf(session.id, source, suggestName('pdf'));
     if (result?.diagnostics) {
-      setRight('preview');
+      if (mode === 'code') setMode('visual');
       showDiagnostics(result.diagnostics);
       status('PDF-Export fehlgeschlagen', true);
     } else status(result ? `PDF gespeichert · ${result.name}` : 'Bereit');
@@ -783,6 +946,12 @@ async function action(name, trigger) {
     return refresh();
   }
   if (mode !== 'visual' || model.errors.length) return;
+  if (name === 'arrange-page') {
+    finishEditing();
+    preview.setArrange(!preview.arrange);
+    updateToolState();
+    return status(preview.arrange ? 'Zieh eine Layoutzelle auf eine andere Zelle desselben Rasters.' : 'Bereit');
+  }
   if (name === 'page-settings') return showPageSettings();
   if (name === 'up' || name === 'down') return reorder(block, name === 'up' ? -1 : 1);
   if (name === 'duplicate' && block) return insert(block.raw, { after: block });
@@ -801,6 +970,31 @@ async function action(name, trigger) {
   if (Object.hasOwn(labels, name)) return insertResource(name);
 }
 
+const previewScroll = $('preview-scroll');
+previewScroll.addEventListener('pointerdown', event => {
+  if (inlineEdit && !event.target.closest('.page-inline-editor, .page-hit')) finishEditing();
+});
+previewScroll.addEventListener('dragover', event => {
+  if (mode === 'visual' && !model.errors.length && event.dataTransfer.types.includes('Files')) {
+    event.preventDefault();
+    event.dataTransfer.dropEffect = 'copy';
+  }
+});
+previewScroll.addEventListener('drop', event => {
+  if (mode !== 'visual' || model.errors.length || !event.dataTransfer.files.length) return;
+  event.preventDefault();
+  const hit = event.target.closest('.page-hit');
+  const block = hit && model.blocks.find(item => hit.dataset.target.startsWith(`${item.id}:`));
+  const page = event.target.closest('.pdf-sheet');
+  const bounds = page?.getBoundingClientRect();
+  const size = page?.pageSize;
+  const position = size && {
+    page: Number(page.dataset.page), ...size,
+    x: (event.clientX - bounds.left) / bounds.width * size.width,
+    y: (event.clientY - bounds.top) / bounds.height * size.height,
+  };
+  dropImages([...event.dataTransfer.files], block || focusedBlock(), position);
+});
 $('workspace').addEventListener('dragover', event => {
   if (mode !== 'visual' || model?.errors.length || !sheet.contains(event.target)) return;
   if (!dragged && !event.dataTransfer.types.includes('Files')) return;
@@ -831,19 +1025,21 @@ sheet.addEventListener('drop', event => {
       refresh();
     }
   } else {
-    const files = [...event.dataTransfer.files];
-    withDialog(async () => {
-      const supported = files.filter(file => /\.(?:png|jpe?g|gif|svg|webp)$/i.test(file.name));
-      if (!supported.length) { status('Wähle ein Bild in PNG, JPEG, GIF, SVG oder WebP.', true); return; }
-      if (supported.reduce((sum, file) => sum + file.size, 0) > 128 * 1024 * 1024 || supported.some(file => file.size > 30 * 1024 * 1024)) {
-        status('Ein Bild darf höchstens 30 MB groß sein.', true);
-        return;
-      }
-      const images = await Promise.all(supported.map(async file => ({ name: file.name, content: new Uint8Array(await file.arrayBuffer()) })));
-      insertImages(await api.addImages(session.id, images), target);
-    });
+    dropImages([...event.dataTransfer.files], target);
   }
 });
+function dropImages(files, after, position) {
+  withDialog(async () => {
+    const supported = files.filter(file => /\.(?:png|jpe?g|gif|svg|webp)$/i.test(file.name));
+    if (!supported.length) { status('Wähle ein Bild in PNG, JPEG, GIF, SVG oder WebP.', true); return; }
+    if (supported.reduce((sum, file) => sum + file.size, 0) > 128 * 1024 * 1024 || supported.some(file => file.size > 30 * 1024 * 1024)) {
+      status('Ein Bild darf höchstens 30 MB groß sein.', true);
+      return;
+    }
+    const images = await Promise.all(supported.map(async file => ({ name: file.name, content: new Uint8Array(await file.arrayBuffer()) })));
+    insertImages(await api.addImages(session.id, images), after, position);
+  });
+}
 // A file dropped outside the editable sheet should never replace the window.
 window.addEventListener('dragover', event => { if (event.dataTransfer.types.includes('Files')) event.preventDefault(); });
 window.addEventListener('drop', event => { if (event.dataTransfer.files.length) event.preventDefault(); });
@@ -854,6 +1050,7 @@ document.addEventListener('click', event => {
   if (trigger.dataset.tab) {
     if (mode === 'code') setMode('visual');
     tab = trigger.dataset.tab;
+    if (tab !== 'layout') preview.setArrange(false);
     for (const node of document.querySelectorAll('[data-tab]')) node.setAttribute('aria-selected', node.dataset.tab === tab);
     renderRibbon();
   }

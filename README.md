@@ -15,14 +15,14 @@ npm start
 
 ## Dokument bearbeiten
 
-- **Öffnen** lädt eine vorhandene `.typ`-Datei. Klick in einen Absatz oder eine Überschrift, um direkt zu schreiben. Textformatierung, Absatzstile und Listen stehen unter **Start**.
-- Klick auf eine Aufgabe oder einen anderen Typst-Block, um Textfelder und einfache Parameter unter **Eigenschaften** zu bearbeiten. Mit dem Kopierknopf am Block kannst du eine bestehende Aufgabe im selben Layout duplizieren.
-- Zieh Blöcke am Griff an eine andere Position oder verwende die Pfeile. Bei unterstützten `grid`-, `table`- und `stack`-Aufrufen lassen sich auch direkt übergebene Zellen verschieben.
-- Zieh Bilder auf das Blatt oder wähle sie über **Bild**. Beim Speichern legt Typst Typist die eingefügten Bilder im Ordner `typist-assets` neben der Datei ab. Gib diesen Ordner mit dem Dokument weiter.
-- Unter **Einfügen** findest du Aufgaben mit Punkten, Antwortlinien, ein Karofeld, Merkkästen, ausblendbare Lösungen und Seitenumbrüche. Unter **Layout** kannst du einfache Seiteneinstellungen ändern.
+- **Öffnen** lädt eine vorhandene `.typ`-Datei. Klick auf Text in der gesetzten Dokumentseite, um ihn dort zu bearbeiten. Die Vorschau wird beim Tippen neu gesetzt. Unter **Start** findest du die Textformatierung.
+- Klick auf ein Bild, um es auszuwählen oder zu ersetzen. Zieh es mit der Maus an eine andere Position auf derselben Seite. Ziehst du ein Bild auf ein zweites Bild desselben Rasters, tauschen beide die Plätze.
+- Aktiviere **Layout → Zellen tauschen**. Zieh einen Griff auf eine andere Zelle desselben Rasters, um den Inhalt der beiden Zellen zu vertauschen. Ein erneuter Klick auf **Zellen tauschen** bringt dich zur Texteingabe zurück.
+- Zieh Bilddateien auf die erste Seite eines normal gesetzten Dokuments, um sie an der Abwurfstelle zu platzieren. Auf weiteren Seiten oder bei expliziten `page`-Aufrufen werden Bilder als Blöcke eingefügt. Beim Speichern legt Typst Typist neue und ersetzte Bilder in `typist-assets` neben der Datei ab. Gib diesen Ordner mit dem Dokument weiter.
+- **Seitenleiste** öffnet die Blöcke und ihre Eigenschaften. Hier kannst du unter anderem Blöcke duplizieren, Layoutwerte ändern und bestehende Aufgaben umordnen. Unter **Einfügen** findest du Unterrichtsbausteine wie Aufgaben, Antwortlinien und ausblendbare Lösungen.
 - Unter **Quellcode** kannst du jederzeit die vollständige Typst-Datei bearbeiten. **PDF exportieren** verwendet denselben Typst-Compiler wie die Vorschau.
 
-Texte und unterstützte Parameter in vorhandenen Funktionsaufrufen werden im Quellcode an ihrer jeweiligen Stelle geändert. Typst-Regeln, Importe und benutzerdefinierte Funktionen bleiben Teil des Dokuments. Für Funktionslogik, berechnete Inhalte und komplexe Layoutwerte steht der Quellcode zur Verfügung.
+Die direkte Bearbeitung ist für Textstellen und Bildaufrufe verfügbar, die der Editor eindeutig der geöffneten Datei zuordnen kann. Für berechnete Inhalte, importierte Vorlagen und Funktionslogik stehen die Seitenleiste und der Quellcode zur Verfügung.
 
 Lokale Importe und Grafiken werden relativ zur Typst-Datei geladen. Bei einem Projekt mit einem größeren Wurzelordner wähle **Layout → Projektordner**. Beim Speichern in einen anderen Ordner musst du externe Projektdateien wie Vorlagen, Schriften und eigene Grafiken mitnehmen. Der Typst-Compiler lädt referenzierte Typst-Pakete bei Bedarf aus dem Paketregister.
 

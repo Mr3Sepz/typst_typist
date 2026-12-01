@@ -242,12 +242,13 @@ const scalarLabels = {
   flipped: 'Querformat', gutter: 'Abstand', columns: 'Spalten', rows: 'Zeilen', inset: 'Innenabstand', size: 'Schriftgröße',
 };
 
-export function inspectBlock(parse, block) {
+export function inspectBlock(parse, block, { page = false } = {}) {
   const s = block.raw;
   const root = syntax(parse, s).root;
   const fields = [];
   const arrangements = [];
-  function fieldFromMarkup(nodes, label) {
+  const images = [];
+  function fieldFromMarkup(nodes, label, layout) {
     const group = partition(s, nodes);
     for (const parts of group) {
       let run = [];
@@ -256,7 +257,7 @@ export function inspectBlock(parse, block) {
         while (spaces.has(run.at(-1)?.kind)) run.pop();
         const meaningful = run.some(node => node.kind === 'Text' && raw(s, node).trim() || ['Strong', 'Emph', 'Code'].includes(node.kind));
         if (meaningful && classify(s, run) === 'paragraph') {
-          fields.push({ type: 'rich', label, range: [run[0].range[0], run.at(-1).range[1]], content: markupJSON(s, run) });
+          fields.push({ type: 'rich', label, range: [run[0].range[0], run.at(-1).range[1]], content: markupJSON(s, run), ...(page && layout ? { layout } : {}) });
         }
         run = [];
       }
@@ -267,19 +268,54 @@ export function inspectBlock(parse, block) {
       save();
     }
   }
-  function walk(node, scope = '', visitMarkup = true) {
+  const isImage = node => /^(?:std\.)?image(?:\.decode)?$/.test(callee(s, node));
+  const clipped = node => /^(?:std\.)?(?:box|block)$/.test(callee(s, node)) && argsOf(node)?.children.some(child =>
+    child.kind === 'Named' && child.children[0].text === 'clip' && valueOf(child).text === 'true');
+  function singleImage(node) {
+    const count = part => isImage(part) ? 1 : part.children.reduce((sum, child) => sum + count(child), 0);
+    return count(node) === 1;
+  }
+  function walk(node, scope = '', visitMarkup = true, layout = null, movement = null, frame = null) {
     if (!node || comments.has(node.kind) || ['LetBinding', 'ShowRule', 'ModuleImport', 'ModuleInclude', 'Closure', 'Raw'].includes(node.kind)) return;
-    if (node.kind === 'Markup' && visitMarkup) fieldFromMarkup(node.children, scope || 'Text');
+    if (node.kind === 'Markup' && visitMarkup) fieldFromMarkup(node.children, scope || 'Text', layout);
     if (['Strong', 'Emph'].includes(node.kind)) return;
     if (node.kind === 'FuncCall' || node.kind === 'SetRule') {
       const call = callee(s, node) || node.children.find(child => child.kind === 'Ident')?.text || scope;
       const args = argsOf(node);
       if (!args || Object.hasOwn(fmt, call)) return;
+      if (page && isImage(node)) {
+        const first = args.children.find(child => !spaces.has(child.kind) && !comments.has(child.kind) && !['LeftParen', 'Named', 'Comma', 'RightParen'].includes(child.kind));
+        const sourceRange = !call.endsWith('.decode') && first?.kind === 'Str' ? first.range : null;
+        images.push({ type: 'image', range: node.range, layout, movement, frame, sourceRange });
+        return;
+      }
+      if (page && call === 'std.move') {
+        const offset = name => {
+          const part = args.children.find(child => child.kind === 'Named' && child.children[0].text === name);
+          const number = part && raw(s, valueOf(part)).match(/^(-?\d+(?:\.\d+)?)pt$/);
+          return number ? Number(number[1]) : null;
+        };
+        const x = offset('dx');
+        const y = offset('dy');
+        const picture = args.children.find(child => isImage(child) || clipped(child) && singleImage(child));
+        const names = args.children.filter(child => child.kind === 'Named').map(child => child.children[0].text);
+        if (picture && x !== null && y !== null && names.length === 2 && names.includes('dx') && names.includes('dy')) {
+          walk(picture, scope, true, layout, { range: node.range, x, y }, frame);
+          return;
+        }
+      }
+      if (page && !frame && clipped(node) && singleImage(node)) frame = node.range;
       const positional = contents(args);
-      if (['grid', 'table', 'stack'].includes(call) && positional.length > 1) {
-        arrangements.push({ label: `${call} · Reihenfolge`, cells: positional.map(part => ({ range: part.range, label: raw(s, markup(part) ?? part).trim().replace(/\s+/g, ' ').slice(0, 64) })) });
+      const isLayout = ['grid', 'table', 'stack'].includes(call);
+      const closing = args.children.find(child => child.kind === 'RightParen')?.range[0];
+      const cells = isLayout ? args.children.filter(child => ['ContentBlock', 'CodeBlock', 'FuncCall'].includes(child.kind)) : [];
+      if (cells.length > 1) {
+        const compatible = cells.filter(part => part.kind === 'ContentBlock' || cells.every(other => other.range[1] <= closing));
+        if (compatible.length > 1) arrangements.push({ label: `${call} · Reihenfolge`, cells: compatible.map(part => ({ range: part.range, label: raw(s, markup(part) ?? part).trim().replace(/\s+/g, ' ').slice(0, 64) })) });
       }
       for (const part of args.children) {
+        const cell = page && cells.includes(part)
+          ? { group: node.range[0], cell: part.range[0], range: part.range, bracketed: part.kind === 'ContentBlock', parenthesized: part.range[1] <= closing, parent: layout } : layout;
         if (part.kind === 'Named') {
           const name = part.children[0].text;
           const value = valueOf(part);
@@ -289,28 +325,28 @@ export function inspectBlock(parse, block) {
           } else if (value.kind === 'Str' && titleNames.has(name)) {
             fields.push({ type: 'string', label: name, range: value.range, value: readString(text) });
           } else {
-            walk(value, name);
+            walk(value, name, true, layout, movement, frame);
           }
         } else if (part.kind === 'Str' && !noStrings.has(call) && node.kind === 'FuncCall') {
           const text = readString(raw(s, part));
           if (text.trim() && !/^(?:#|@|https?:)|[/\\]|\.(?:png|svg|typ|pdf)$/i.test(text)) {
-            fields.push({ type: 'string', label: `${call} · Text`, range: part.range, value: text });
+            fields.push({ type: 'string', label: `${call} · Text`, range: part.range, value: text, ...(page && /^(?:std\.)?text$/.test(call) ? { callRange: node.range, layout } : {}) });
           }
         } else if (part.kind === 'ContentBlock') {
           const index = positional.indexOf(part);
           const label = ['aufgabe', 'merkkasten', 'typist-aufgabe', 'typist-merkkasten'].includes(call) ? (index === 0 ? 'Titel' : 'Inhalt') : `${call} · Text`;
-          walk(part, label);
+          walk(part, label, true, cell, movement, frame);
         } else {
-          walk(part, call);
+          walk(part, call, true, cell, movement, frame);
         }
       }
       return;
     }
-    node.children.forEach(child => walk(child, scope));
+    node.children.forEach(child => walk(child, scope, true, layout, movement, frame));
   }
-  walk(root, '', false);
+  walk(root, '', page);
   const unique = [...new Map(fields.map(field => [field.range.join(':'), field])).values()];
-  return { fields: unique, arrangements };
+  return { fields: unique, arrangements, images };
 }
 
 export function setArgument(parse, block, name, value) {

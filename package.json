@@ -1,6 +1,6 @@
 {
   "name": "typst-typist",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Lokaler grafischer Typst-Editor für Unterrichtsmaterialien",
   "author": "Typst Typist Contributors",
   "private": true,
